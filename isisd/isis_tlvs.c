@@ -49,6 +49,8 @@ DEFINE_MTYPE(ISISD, ISIS_SUBTLV, "ISIS Sub-TLVs");
 DEFINE_MTYPE(ISISD, ISIS_SUBSUBTLV, "ISIS Sub-Sub-TLVs");
 DEFINE_MTYPE_STATIC(ISISD, ISIS_MT_ITEM_LIST, "ISIS MT Item Lists");
 
+#define ISIS_IID_TLV_MAX_ITIDS 126
+
 typedef int (*unpack_tlv_func)(enum isis_tlv_context context, uint8_t tlv_type, uint8_t tlv_len,
 			       struct stream *s, struct sbuf *log, void *dest, int indent);
 typedef int (*pack_item_func)(struct isis_item *item, struct stream *s, size_t *min_length);
@@ -130,6 +132,8 @@ static int unpack_tlvs(enum isis_tlv_context context, size_t avail_len, struct s
 		       struct sbuf *log, void *dest, int indent, bool *unpacked_known_tlvs);
 static void isis_free_subsubtlvs(struct isis_subsubtlvs *subsubtlvs);
 static void isis_tlvs_del_asla_free(void *arg);
+static void format_tlv_iid(const struct isis_iid_tlv *iid, struct sbuf *buf,
+			   struct json_object *json, int indent);
 
 /* For tests/isisd, TLV text requires ipv4-unicast instead of standard */
 static const char *isis_mtid2str_fake(uint16_t mtid)
@@ -2509,6 +2513,153 @@ static int pack_subtlvs(struct isis_subtlvs *subtlvs, struct stream *s)
 
 static int unpack_tlvs(enum isis_tlv_context context, size_t avail_len, struct stream *stream,
 		       struct sbuf *log, void *dest, int indent, bool *unpacked_known_tlvs);
+
+static struct isis_itid *alloc_itid(uint16_t itid)
+{
+	struct isis_itid *entry = XCALLOC(MTYPE_ISIS_TLV, sizeof(*entry));
+
+	entry->itid = itid;
+	return entry;
+}
+
+static bool iid_has_itid(const struct isis_iid_tlv *iid, uint16_t itid)
+{
+	const struct isis_itid *entry;
+
+	for (entry = (const struct isis_itid *)iid->itids.head; entry; entry = entry->next)
+		if (entry->itid == itid)
+			return true;
+
+	return false;
+}
+
+static void iid_add_itid(struct isis_iid_tlv *iid, uint16_t itid)
+{
+	if (!iid_has_itid(iid, itid))
+		append_item(&iid->itids, (struct isis_item *)alloc_itid(itid));
+}
+
+/* RFC 8202, Section 3.1: Instance Identifier TLV. */
+static int unpack_tlv_iid(enum isis_tlv_context context, uint8_t tlv_type, uint8_t tlv_len,
+			  struct stream *s, struct sbuf *log, void *dest, int indent)
+{
+	struct isis_tlvs *tlvs = dest;
+	struct isis_iid_tlv *iid = &tlvs->iid;
+	uint16_t received_iid;
+
+	sbuf_push(log, indent, "Unpacking Instance Identifier TLV...\n");
+	iid->tlv_count++;
+	iid->present = true;
+
+	if (tlv_len < 2 || (tlv_len & 1)) {
+		sbuf_push(log, indent + 2, "WARNING: malformed Instance Identifier TLV length\n");
+		iid->malformed = true;
+		stream_forward_getp(s, tlv_len);
+		return 0;
+	}
+
+	received_iid = stream_getw(s);
+	if (iid->tlv_count == 1)
+		iid->iid = received_iid;
+	else if (iid->iid != received_iid) {
+		sbuf_push(log, indent + 2,
+			  "WARNING: Instance Identifier differs between IID-TLVs\n");
+		iid->malformed = true;
+	}
+
+	for (size_t offset = 2; offset < tlv_len; offset += 2) {
+		iid_add_itid(iid, stream_getw(s));
+		iid->itid_field_count++;
+	}
+
+	format_tlv_iid(iid, log, NULL, indent + 2);
+	return 0;
+}
+
+static void free_tlv_iid(struct isis_iid_tlv *iid)
+{
+	struct isis_itid *entry, *next;
+
+	for (entry = (struct isis_itid *)iid->itids.head; entry; entry = next) {
+		next = entry->next;
+		XFREE(MTYPE_ISIS_TLV, entry);
+	}
+
+	init_item_list(&iid->itids);
+	iid->present = false;
+	iid->malformed = false;
+	iid->tlv_count = 0;
+	iid->itid_field_count = 0;
+	iid->iid = 0;
+}
+
+static void copy_tlv_iid(const struct isis_iid_tlv *src, struct isis_iid_tlv *dest)
+{
+	const struct isis_itid *entry;
+
+	*dest = *src;
+	init_item_list(&dest->itids);
+	for (entry = (const struct isis_itid *)src->itids.head; entry; entry = entry->next)
+		iid_add_itid(dest, entry->itid);
+}
+
+static void format_tlv_iid(const struct isis_iid_tlv *iid, struct sbuf *buf,
+			   struct json_object *json, int indent)
+{
+	const struct isis_itid *entry;
+
+	if (!iid->present)
+		return;
+
+	if (json) {
+		struct json_object *iid_json = json_object_new_object();
+		struct json_object *itids_json = json_object_new_array();
+
+		json_object_object_add(json, "instanceIdentifier", iid_json);
+		json_object_int_add(iid_json, "instanceId", iid->iid);
+		json_object_object_add(iid_json, "topologyIds", itids_json);
+		for (entry = (const struct isis_itid *)iid->itids.head; entry; entry = entry->next)
+			json_object_array_add(itids_json, json_object_new_int(entry->itid));
+	} else {
+		sbuf_push(buf, indent, "Instance Identifier: %u\n", iid->iid);
+		for (entry = (const struct isis_itid *)iid->itids.head; entry; entry = entry->next)
+			sbuf_push(buf, indent + 2, "Topology Identifier: %u\n", entry->itid);
+	}
+}
+
+static int pack_tlv_iid(const struct isis_iid_tlv *iid, struct stream *s)
+{
+	const struct isis_itid *entry;
+	bool first = true;
+
+	if (!iid->present)
+		return 0;
+
+	entry = (const struct isis_itid *)iid->itids.head;
+	while (entry || first) {
+		const struct isis_itid *scan = entry;
+		unsigned int count = 0;
+
+		first = false;
+		while (scan && count < ISIS_IID_TLV_MAX_ITIDS) {
+			count++;
+			scan = scan->next;
+		}
+
+		size_t tlv_len = 2 + 2 * count;
+		if (STREAM_WRITEABLE(s) < 2 + tlv_len)
+			return 1;
+
+		stream_putc(s, ISIS_TLV_IID);
+		stream_putc(s, tlv_len);
+		stream_putw(s, iid->iid);
+
+		for (unsigned int i = 0; i < count; i++, entry = entry->next)
+			stream_putw(s, entry->itid);
+	}
+
+	return 0;
+}
 
 /* Functions for Sub-TLV 5 SRv6 End SID as per RFC 9352 section #7.2 */
 static struct isis_item *copy_item_srv6_end_sid(struct isis_item *i)
@@ -6474,10 +6625,17 @@ too_long:
 	if (!fragment_tlvs)
 		return 1;
 	stream_reset(s);
+	{
+		struct isis_tlvs *fragment = new_fragment(new_fragment_arg);
+
+		copy_tlv_iid(&(*fragment_tlvs)->iid, &fragment->iid);
+		*fragment_tlvs = fragment;
+	}
+	if (pack_tlv_iid(&(*fragment_tlvs)->iid, s))
+		return 1;
 	/* A fresh fragment must take the TLV header too, or it will not fit either. */
 	if (STREAM_WRITEABLE(s) < hdr_len + min_len)
 		return 1;
-	*fragment_tlvs = new_fragment(new_fragment_arg);
 	goto top;
 }
 #define pack_items(...) pack_items_(ISIS_MT_IPV4_UNICAST, __VA_ARGS__)
@@ -6879,6 +7037,7 @@ struct isis_tlvs *isis_alloc_tlvs(void)
 
 	result = XCALLOC(MTYPE_ISIS_TLV, sizeof(*result));
 
+	init_item_list(&result->iid.itids);
 	init_item_list(&result->isis_auth);
 	init_item_list(&result->area_addresses);
 	init_item_list(&result->mt_router_info);
@@ -6907,6 +7066,7 @@ struct isis_tlvs *isis_copy_tlvs(struct isis_tlvs *tlvs)
 {
 	struct isis_tlvs *rv = XCALLOC(MTYPE_ISIS_TLV, sizeof(*rv));
 
+	copy_tlv_iid(&tlvs->iid, &rv->iid);
 	copy_items(ISIS_CONTEXT_LSP, ISIS_TLV_AUTH, &tlvs->isis_auth, &rv->isis_auth);
 
 	rv->purge_originator = copy_tlv_purge_originator(tlvs->purge_originator);
@@ -6982,6 +7142,7 @@ struct isis_tlvs *isis_copy_tlvs(struct isis_tlvs *tlvs)
 static void format_tlvs(struct isis_tlvs *tlvs, struct sbuf *buf, struct json_object *json,
 			int indent)
 {
+	format_tlv_iid(&tlvs->iid, buf, json, indent);
 	format_tlv_dynamic_hostname(tlvs->hostname, buf, json, indent);
 
 	format_tlv_protocols_supported(&tlvs->protocols_supported, buf, json, indent);
@@ -7083,6 +7244,7 @@ void isis_free_tlvs(struct isis_tlvs *tlvs)
 	if (!tlvs)
 		return;
 
+	free_tlv_iid(&tlvs->iid);
 	free_items(ISIS_CONTEXT_LSP, ISIS_TLV_AUTH, &tlvs->isis_auth);
 	free_tlv_purge_originator(tlvs->purge_originator);
 	free_items(ISIS_CONTEXT_LSP, ISIS_TLV_AREA_ADDRESSES, &tlvs->area_addresses);
@@ -7236,6 +7398,13 @@ static int pack_tlvs(struct isis_tlvs *tlvs, struct stream *stream, struct isis_
 		     struct list *new_fragment_arg)
 {
 	int rv;
+
+	/* RFC 8202 recommends placing the IID-TLV first for faster demultiplexing. */
+	rv = pack_tlv_iid(&tlvs->iid, stream);
+	if (rv)
+		return rv;
+	if (fragment_tlvs)
+		copy_tlv_iid(&tlvs->iid, &fragment_tlvs->iid);
 
 	/* When fragmenting, don't add auth as it's already accounted for in the
 	 * size we are given. */
@@ -7537,6 +7706,7 @@ void isis_tlvs_terminate(void)
 ITEM_TLV_OPS(area_address, "TLV 1 Area Addresses");
 ITEM_TLV_OPS(oldstyle_reach, "TLV 2 IS Reachability");
 ITEM_TLV_OPS(lan_neighbor, "TLV 6 LAN Neighbors");
+TLV_OPS(iid, "TLV 7 Instance Identifier");
 ITEM_TLV_OPS(lsp_entry, "TLV 9 LSP Entries");
 ITEM_TLV_OPS(auth, "TLV 10 IS-IS Auth");
 TLV_OPS(purge_originator, "TLV 13 Purge Originator Identification");
@@ -7571,6 +7741,7 @@ static const struct tlv_ops *const tlv_table[ISIS_CONTEXT_MAX][ISIS_TLV_MAX] = {
 		[ISIS_TLV_AREA_ADDRESSES] = &tlv_area_address_ops,
 		[ISIS_TLV_OLDSTYLE_REACH] = &tlv_oldstyle_reach_ops,
 		[ISIS_TLV_LAN_NEIGHBORS] = &tlv_lan_neighbor_ops,
+		[ISIS_TLV_IID] = &tlv_iid_ops,
 		[ISIS_TLV_LSP_ENTRY] = &tlv_lsp_entry_ops,
 		[ISIS_TLV_AUTH] = &tlv_auth_ops,
 		[ISIS_TLV_PURGE_ORIGINATOR] = &tlv_purge_originator_ops,
@@ -7621,6 +7792,84 @@ static const struct tlv_ops *const tlv_table[ISIS_CONTEXT_MAX][ISIS_TLV_MAX] = {
 };
 
 /* Accessor functions */
+
+bool isis_tlvs_add_iid(struct isis_tlvs *tlvs, uint16_t iid, const uint16_t *itids,
+		       size_t itid_count)
+{
+	bool has_nonzero = false;
+	bool has_zero = false;
+	const struct isis_itid *entry;
+
+	if (iid == 0 && itid_count)
+		return false;
+	if (tlvs->iid.present && tlvs->iid.iid != iid)
+		return false;
+	if (itids == NULL && itid_count)
+		return false;
+
+	for (entry = (const struct isis_itid *)tlvs->iid.itids.head; entry; entry = entry->next) {
+		has_zero |= entry->itid == 0;
+		has_nonzero |= entry->itid != 0;
+	}
+	for (size_t i = 0; i < itid_count; i++) {
+		has_zero |= itids[i] == 0;
+		has_nonzero |= itids[i] != 0;
+	}
+	if (has_zero && has_nonzero)
+		return false;
+
+	tlvs->iid.present = true;
+	tlvs->iid.iid = iid;
+	for (size_t i = 0; i < itid_count; i++)
+		iid_add_itid(&tlvs->iid, itids[i]);
+	tlvs->iid.tlv_count = MAX(1, (tlvs->iid.itids.count + ISIS_IID_TLV_MAX_ITIDS - 1) /
+					     ISIS_IID_TLV_MAX_ITIDS);
+	tlvs->iid.itid_field_count = tlvs->iid.itids.count;
+
+	return true;
+}
+
+enum isis_iid_tlv_status isis_tlvs_iid_status(const struct isis_tlvs *tlvs,
+					      enum isis_iid_pdu_type pdu_type, uint16_t *iid,
+					      uint16_t *itid)
+{
+	const struct isis_iid_tlv *instance = &tlvs->iid;
+	const struct isis_itid *entry = (const struct isis_itid *)instance->itids.head;
+
+	*iid = instance->present ? instance->iid : 0;
+	if (itid)
+		*itid = entry ? entry->itid : 0;
+
+	if (!instance->present)
+		return ISIS_IID_TLV_MISSING;
+	if (instance->malformed)
+		return ISIS_IID_TLV_INVALID;
+
+	switch (pdu_type) {
+	case ISIS_IID_PDU_IIH:
+		if (instance->iid == 0)
+			return instance->itids.count == 0 ? ISIS_IID_TLV_VALID
+							  : ISIS_IID_TLV_INVALID;
+		if (!instance->itids.count)
+			return ISIS_IID_TLV_INVALID;
+		if (iid_has_itid(instance, 0) && instance->itids.count != 1)
+			return ISIS_IID_TLV_INVALID;
+		return ISIS_IID_TLV_VALID;
+	case ISIS_IID_PDU_LSP:
+	case ISIS_IID_PDU_SNP:
+		if (instance->iid == 0 || instance->tlv_count != 1 ||
+		    instance->itid_field_count != 1 || instance->itids.count != 1)
+			return ISIS_IID_TLV_INVALID;
+		return ISIS_IID_TLV_VALID;
+	default:
+		return ISIS_IID_TLV_INVALID;
+	}
+}
+
+bool isis_tlvs_iid_supports_itid(const struct isis_tlvs *tlvs, uint16_t itid)
+{
+	return iid_has_itid(&tlvs->iid, itid);
+}
 
 /*
  * Replace the authentication of tlvs with passwd's. Returns false when passwd

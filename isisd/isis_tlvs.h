@@ -422,6 +422,20 @@ struct isis_purge_originator {
 	uint8_t sender[6];
 };
 
+struct isis_iid_tlv {
+	bool present;
+	bool malformed;
+	unsigned int tlv_count;
+	unsigned int itid_field_count;
+	uint16_t iid;
+	struct isis_item_list itids;
+};
+
+struct isis_itid {
+	struct isis_itid *next;
+	uint16_t itid;
+};
+
 enum isis_auth_result {
 	ISIS_AUTH_OK = 0,
 	ISIS_AUTH_TYPE_FAILURE,
@@ -435,6 +449,7 @@ struct isis_item_list *isis_get_mt_items(struct isis_mt_item_list *m, uint16_t m
 struct isis_item_list *isis_lookup_mt_items(struct isis_mt_item_list *m, uint16_t mtid);
 
 struct isis_tlvs {
+	struct isis_iid_tlv iid;
 	struct isis_item_list isis_auth;
 	struct isis_purge_originator *purge_originator;
 	struct isis_item_list area_addresses;
@@ -503,6 +518,7 @@ enum isis_tlv_type {
 	ISIS_TLV_AREA_ADDRESSES = 1,
 	ISIS_TLV_OLDSTYLE_REACH = 2,
 	ISIS_TLV_LAN_NEIGHBORS = 6,
+	ISIS_TLV_IID = 7,
 	ISIS_TLV_PADDING = 8,
 	ISIS_TLV_LSP_ENTRY = 9,
 	ISIS_TLV_AUTH = 10,
@@ -819,6 +835,25 @@ const char *isis_format_tlvs(struct isis_tlvs *tlvs, struct json_object *json);
 void isis_tlvs_terminate(void);
 struct isis_tlvs *isis_copy_tlvs(struct isis_tlvs *tlvs);
 struct list *isis_fragment_tlvs(struct isis_tlvs *tlvs, size_t size);
+
+enum isis_iid_pdu_type {
+	ISIS_IID_PDU_IIH,
+	ISIS_IID_PDU_LSP,
+	ISIS_IID_PDU_SNP,
+};
+
+enum isis_iid_tlv_status {
+	ISIS_IID_TLV_MISSING,
+	ISIS_IID_TLV_VALID,
+	ISIS_IID_TLV_INVALID,
+};
+
+bool isis_tlvs_add_iid(struct isis_tlvs *tlvs, uint16_t iid, const uint16_t *itids,
+		       size_t itid_count);
+enum isis_iid_tlv_status isis_tlvs_iid_status(const struct isis_tlvs *tlvs,
+					      enum isis_iid_pdu_type pdu_type, uint16_t *iid,
+					      uint16_t *itid);
+bool isis_tlvs_iid_supports_itid(const struct isis_tlvs *tlvs, uint16_t itid);
 
 #define ISIS_EXTENDED_IP_REACH_DOWN   0x80
 #define ISIS_EXTENDED_IP_REACH_SUBTLV 0x40
