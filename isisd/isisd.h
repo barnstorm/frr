@@ -196,6 +196,8 @@ struct isis_area {
 	bool asla_legacy_flag;
 	/* identifies the routing instance   */
 	char *area_tag;
+	/* RFC 8202 Instance Identifier; zero is the standard instance. */
+	uint16_t iid;
 	/* area addresses for this area      */
 	struct iso_address_list_head area_addrs;
 	uint16_t max_lsp_lifetime[ISIS_LEVELS];
@@ -343,6 +345,7 @@ void isis_area_del_circuit(struct isis_area *area,
 void isis_area_address_delete(void *arg);
 struct isis_area *isis_area_create(const char *, const char *);
 struct isis_area *isis_area_lookup(const char *, vrf_id_t vrf_id);
+struct isis_area *isis_area_lookup_by_iid(uint16_t iid, vrf_id_t vrf_id);
 struct isis_area *isis_area_lookup_by_vrf(const char *area_tag,
 					  const char *vrf_name);
 struct isis_area *isis_area_lookup_by_sysid(const uint8_t *sysid);

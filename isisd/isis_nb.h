@@ -17,6 +17,8 @@ struct isis_adjacency;
 /* Mandatory callbacks. */
 int isis_instance_create(struct nb_cb_create_args *args);
 int isis_instance_destroy(struct nb_cb_destroy_args *args);
+int isis_instance_multi_instance_id_modify(struct nb_cb_modify_args *args);
+int isis_instance_multi_instance_id_destroy(struct nb_cb_destroy_args *args);
 int isis_instance_is_type_modify(struct nb_cb_modify_args *args);
 int isis_instance_area_address_create(struct nb_cb_create_args *args);
 int isis_instance_area_address_destroy(struct nb_cb_destroy_args *args);
@@ -163,7 +165,6 @@ int isis_instance_mpls_te_export_modify(struct nb_cb_modify_args *args);
 int isis_instance_distribute_link_state_modify(struct nb_cb_modify_args *args);
 int lib_interface_isis_create(struct nb_cb_create_args *args);
 int lib_interface_isis_destroy(struct nb_cb_destroy_args *args);
-int lib_interface_isis_area_tag_modify(struct nb_cb_modify_args *args);
 int lib_interface_isis_ipv4_routing_modify(struct nb_cb_modify_args *args);
 int lib_interface_isis_ipv6_routing_modify(struct nb_cb_modify_args *args);
 int lib_interface_isis_circuit_type_modify(struct nb_cb_modify_args *args);
@@ -321,7 +322,11 @@ int lib_interface_isis_fast_reroute_level_2_ti_lfa_node_protection_modify(
 	struct nb_cb_modify_args *args);
 int lib_interface_isis_fast_reroute_level_2_ti_lfa_link_fallback_modify(
 	struct nb_cb_modify_args *args);
-struct yang_data *lib_interface_state_isis_get_elem(struct nb_cb_get_elem_args *args);
+const void *lib_interface_state_isis_get_next(struct nb_cb_get_next_args *args);
+int lib_interface_state_isis_get_keys(struct nb_cb_get_keys_args *args);
+const void *lib_interface_state_isis_lookup_entry(struct nb_cb_lookup_entry_args *args);
+struct yang_data *lib_interface_state_isis_area_tag_get_elem(
+	struct nb_cb_get_elem_args *args);
 const void *
 lib_interface_state_isis_adjacencies_adjacency_get_next(struct nb_cb_get_next_args *args);
 struct yang_data *lib_interface_state_isis_adjacencies_adjacency_neighbor_sys_type_get_elem(
@@ -409,6 +414,8 @@ void isis_instance_segment_routing_prefix_sid_map_prefix_sid_apply_finish(
 /* Optional 'cli_show' callbacks. */
 void cli_show_router_isis(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
 void cli_show_router_isis_end(struct vty *vty, const struct lyd_node *dnode);
+void cli_show_isis_multi_instance_id(struct vty *vty, const struct lyd_node *dnode,
+				     bool show_defaults);
 void cli_show_ip_isis_ipv4(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
 void cli_show_ip_isis_ipv6(struct vty *vty, const struct lyd_node *dnode, bool show_defaults);
 void cli_show_ip_isis_bfd_monitoring(struct vty *vty, const struct lyd_node *dnode,

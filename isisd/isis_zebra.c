@@ -99,6 +99,7 @@ static int isis_router_id_update_zebra(ZAPI_CALLBACK_ARGS)
 static int isis_zebra_if_address_add(ZAPI_CALLBACK_ARGS)
 {
 	struct isis_circuit *circuit;
+	struct isis_interface *isis_if;
 	struct connected *c;
 
 	c = zebra_interface_address_read(ZEBRA_INTERFACE_ADDRESS_ADD,
@@ -117,9 +118,10 @@ static int isis_zebra_if_address_add(ZAPI_CALLBACK_ARGS)
 #endif /* EXTREME_DEBUG */
 
 	if (if_is_operative(c->ifp)) {
-		circuit = circuit_scan_by_ifp(c->ifp);
-		if (circuit)
-			isis_circuit_add_addr(circuit, c);
+		isis_if = isis_interface_lookup(c->ifp);
+		if (isis_if)
+			frr_each (isis_interface_circuit_list, &isis_if->circuits, circuit)
+				isis_circuit_add_addr(circuit, c);
 	}
 
 	sr_if_addr_update(c->ifp);
@@ -130,6 +132,7 @@ static int isis_zebra_if_address_add(ZAPI_CALLBACK_ARGS)
 static int isis_zebra_if_address_del(ZAPI_CALLBACK_ARGS)
 {
 	struct isis_circuit *circuit;
+	struct isis_interface *isis_if;
 	struct connected *c;
 
 	c = zebra_interface_address_read(ZEBRA_INTERFACE_ADDRESS_DELETE,
@@ -148,9 +151,10 @@ static int isis_zebra_if_address_del(ZAPI_CALLBACK_ARGS)
 #endif /* EXTREME_DEBUG */
 
 	if (if_is_operative(c->ifp)) {
-		circuit = circuit_scan_by_ifp(c->ifp);
-		if (circuit)
-			isis_circuit_del_addr(circuit, c);
+		isis_if = isis_interface_lookup(c->ifp);
+		if (isis_if)
+			frr_each (isis_interface_circuit_list, &isis_if->circuits, circuit)
+				isis_circuit_del_addr(circuit, c);
 	}
 
 	sr_if_addr_update(c->ifp);

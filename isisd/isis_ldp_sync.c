@@ -50,30 +50,32 @@ int isis_ldp_sync_state_update(struct ldp_igp_sync_if_state state)
 {
 	struct interface *ifp;
 	struct isis_circuit *circuit = NULL;
-	struct isis_area *area;
+	struct isis_interface *isis_if;
 
 	/* lookup circuit */
 	ifp = if_lookup_by_index(state.ifindex, VRF_DEFAULT);
 	if (ifp == NULL)
 		return 0;
 
-	circuit = ifp->info;
-	if (circuit == NULL)
+	isis_if = isis_interface_lookup(ifp);
+	if (!isis_if)
 		return 0;
 
-	/* if isis is not enabled or LDP-SYNC is not configured ignore */
-	area = circuit->area;
-	if (area == NULL
-	    || !CHECK_FLAG(area->ldp_sync_cmd.flags, LDP_SYNC_FLAG_ENABLE))
-		return 0;
+	frr_each (isis_interface_circuit_list, &isis_if->circuits, circuit) {
+		struct isis_area *area = circuit->area;
 
-	/* received ldp-sync interface state from LDP */
-	ils_debug("%s: rcvd %s from LDP if %s", __func__,
-		  state.sync_start ? "sync-start" : "sync-complete", ifp->name);
-	if (state.sync_start)
-		isis_ldp_sync_if_start(circuit, false);
-	else
-		isis_ldp_sync_if_complete(circuit);
+		/* if isis is not enabled or LDP-SYNC is not configured ignore */
+		if (area == NULL || !CHECK_FLAG(area->ldp_sync_cmd.flags, LDP_SYNC_FLAG_ENABLE))
+			continue;
+
+		/* received ldp-sync interface state from LDP */
+		ils_debug("%s: rcvd %s from LDP if %s", __func__,
+			  state.sync_start ? "sync-start" : "sync-complete", ifp->name);
+		if (state.sync_start)
+			isis_ldp_sync_if_start(circuit, false);
+		else
+			isis_ldp_sync_if_complete(circuit);
+	}
 
 	return 0;
 }

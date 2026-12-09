@@ -67,6 +67,8 @@ int isis_if_delete_hook(struct interface *);
 DEFINE_HOOK(isis_circuit_new_hook, (struct isis_circuit *circuit), (circuit));
 DEFINE_HOOK(isis_circuit_del_hook, (struct isis_circuit *circuit), (circuit));
 
+DEFINE_MTYPE_STATIC(ISISD, ISIS_INTERFACE, "ISIS interface state");
+
 static void isis_circuit_enable(struct isis_circuit *circuit)
 {
 	struct isis_area *area = circuit->area;
@@ -276,7 +278,29 @@ void isis_circuit_deconfigure(struct isis_circuit *circuit,
 
 struct isis_circuit *circuit_scan_by_ifp(struct interface *ifp)
 {
-	return (struct isis_circuit *)ifp->info;
+	struct isis_interface *isis_if = isis_interface_lookup(ifp);
+
+	return isis_if ? isis_interface_circuit_list_first(&isis_if->circuits) : NULL;
+}
+
+struct isis_circuit *circuit_scan_by_ifp_tag(const struct interface *ifp, const char *tag)
+{
+	struct isis_interface *isis_if = isis_interface_lookup(ifp);
+	struct isis_circuit *circuit;
+
+	if (!isis_if)
+		return NULL;
+
+	frr_each (isis_interface_circuit_list, &isis_if->circuits, circuit)
+		if (strmatch(circuit->tag, tag))
+			return circuit;
+
+	return NULL;
+}
+
+struct isis_interface *isis_interface_lookup(const struct interface *ifp)
+{
+	return (struct isis_interface *)ifp->info;
 }
 
 DEFINE_HOOK(isis_circuit_add_addr_hook, (struct isis_circuit *circuit),
@@ -551,26 +575,42 @@ void isis_circuit_if_del(struct isis_circuit *circuit, struct interface *ifp)
 
 void isis_circuit_if_bind(struct isis_circuit *circuit, struct interface *ifp)
 {
+	struct isis_interface *isis_if;
+
 	assert(circuit != NULL);
 	assert(ifp != NULL);
 	if (circuit->interface)
 		assert(circuit->interface == ifp);
 	else
 		circuit->interface = ifp;
-	if (ifp->info)
-		assert(ifp->info == circuit);
-	else
-		ifp->info = circuit;
+
+	if (!ifp->info) {
+		isis_if = XCALLOC(MTYPE_ISIS_INTERFACE, sizeof(*isis_if));
+		isis_interface_circuit_list_init(&isis_if->circuits);
+		ifp->info = isis_if;
+	}
+
+	isis_if = isis_interface_lookup(ifp);
+	assert(!circuit_scan_by_ifp_tag(ifp, circuit->tag));
+	isis_interface_circuit_list_add_tail(&isis_if->circuits, circuit);
 }
 
 void isis_circuit_if_unbind(struct isis_circuit *circuit, struct interface *ifp)
 {
+	struct isis_interface *isis_if;
+
 	assert(circuit != NULL);
 	assert(ifp != NULL);
 	assert(circuit->interface == ifp);
-	assert(ifp->info == circuit);
+	isis_if = isis_interface_lookup(ifp);
+	assert(isis_if);
+	isis_interface_circuit_list_del(&isis_if->circuits, circuit);
 	circuit->interface = NULL;
-	ifp->info = NULL;
+	if (isis_interface_circuit_list_count(&isis_if->circuits) == 0) {
+		isis_interface_circuit_list_fini(&isis_if->circuits);
+		XFREE(MTYPE_ISIS_INTERFACE, isis_if);
+		ifp->info = NULL;
+	}
 }
 
 static void isis_circuit_update_all_srmflags(struct isis_circuit *circuit,
@@ -1672,18 +1712,24 @@ int isis_if_new_hook(struct interface *ifp)
 
 int isis_if_delete_hook(struct interface *ifp)
 {
-	if (ifp->info)
-		isis_circuit_del(ifp->info);
+	struct isis_interface *isis_if = isis_interface_lookup(ifp);
+	struct isis_circuit *circuit;
+
+	if (isis_if)
+		frr_each_safe (isis_interface_circuit_list, &isis_if->circuits, circuit)
+			isis_circuit_del(circuit);
 
 	return 0;
 }
 
 static int isis_ifp_create(struct interface *ifp)
 {
-	struct isis_circuit *circuit = ifp->info;
+	struct isis_interface *isis_if = isis_interface_lookup(ifp);
+	struct isis_circuit *circuit;
 
-	if (circuit)
-		isis_circuit_enable(circuit);
+	if (isis_if)
+		frr_each (isis_interface_circuit_list, &isis_if->circuits, circuit)
+			isis_circuit_enable(circuit);
 
 	hook_call(isis_if_new_hook, ifp);
 
@@ -1692,12 +1738,14 @@ static int isis_ifp_create(struct interface *ifp)
 
 static int isis_ifp_up(struct interface *ifp)
 {
-	struct isis_circuit *circuit = ifp->info;
+	struct isis_interface *isis_if = isis_interface_lookup(ifp);
+	struct isis_circuit *circuit;
 
-	if (circuit) {
-		UNSET_FLAG(circuit->flags, ISIS_CIRCUIT_IF_DOWN_FROM_Z);
-		isis_csm_state_change(IF_UP_FROM_Z, circuit, ifp);
-	}
+	if (isis_if)
+		frr_each (isis_interface_circuit_list, &isis_if->circuits, circuit) {
+			UNSET_FLAG(circuit->flags, ISIS_CIRCUIT_IF_DOWN_FROM_Z);
+			isis_csm_state_change(IF_UP_FROM_Z, circuit, ifp);
+		}
 
 	/* Notify SRv6 that the interface went up */
 	isis_srv6_ifp_up_notify(ifp);
@@ -1708,29 +1756,34 @@ static int isis_ifp_up(struct interface *ifp)
 static int isis_ifp_down(struct interface *ifp)
 {
 	afi_t afi;
-	struct isis_circuit *circuit = ifp->info;
+	struct isis_interface *isis_if = isis_interface_lookup(ifp);
+	struct isis_circuit *circuit;
 
-	if (circuit &&
-	    !CHECK_FLAG(circuit->flags, ISIS_CIRCUIT_IF_DOWN_FROM_Z)) {
-		SET_FLAG(circuit->flags, ISIS_CIRCUIT_IF_DOWN_FROM_Z);
-		for (afi = AFI_IP; afi <= AFI_IP6; afi++)
-			isis_circuit_switchover_routes(
-				circuit, afi == AFI_IP ? AF_INET : AF_INET6,
-				NULL, ifp->ifindex);
-		isis_csm_state_change(IF_DOWN_FROM_Z, circuit, ifp);
+	if (isis_if)
+		frr_each (isis_interface_circuit_list, &isis_if->circuits, circuit) {
+			if (CHECK_FLAG(circuit->flags, ISIS_CIRCUIT_IF_DOWN_FROM_Z))
+				continue;
+			SET_FLAG(circuit->flags, ISIS_CIRCUIT_IF_DOWN_FROM_Z);
+			for (afi = AFI_IP; afi <= AFI_IP6; afi++)
+				isis_circuit_switchover_routes(circuit,
+							       afi == AFI_IP ? AF_INET : AF_INET6,
+							       NULL, ifp->ifindex);
+			isis_csm_state_change(IF_DOWN_FROM_Z, circuit, ifp);
 
-		SET_FLAG(circuit->flags, ISIS_CIRCUIT_FLAPPED_AFTER_SPF);
-	}
+			SET_FLAG(circuit->flags, ISIS_CIRCUIT_FLAPPED_AFTER_SPF);
+		}
 
 	return 0;
 }
 
 static int isis_ifp_destroy(struct interface *ifp)
 {
-	struct isis_circuit *circuit = ifp->info;
+	struct isis_interface *isis_if = isis_interface_lookup(ifp);
+	struct isis_circuit *circuit;
 
-	if (circuit)
-		isis_circuit_disable(circuit);
+	if (isis_if)
+		frr_each (isis_interface_circuit_list, &isis_if->circuits, circuit)
+			isis_circuit_disable(circuit);
 
 	return 0;
 }

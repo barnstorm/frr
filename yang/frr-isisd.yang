@@ -600,13 +600,6 @@ module frr-isisd {
   grouping interface-config {
     description
       "Interface configuration grouping";
-    leaf area-tag {
-      type string;
-      mandatory true;
-      description
-        "Area-tag associated to this circuit.";
-    }
-
     leaf ipv4-routing {
       type boolean;
       default "false";
@@ -1247,6 +1240,14 @@ module frr-isisd {
         type frr-vrf:vrf-ref;
         description
           "VRF NAME.";
+      }
+
+      leaf multi-instance-id {
+        type uint16 {
+          range "1..65535";
+        }
+        description
+          "RFC 8202 instance identifier. Absence identifies instance 0.";
       }
 
       leaf is-type {
@@ -2283,10 +2284,15 @@ module frr-isisd {
   augment "/frr-interface:lib/frr-interface:interface" {
     description
       "Extends interface model with IS-IS related parameters.";
-    container isis {
-      presence "Present if an IS-IS circuit is defined for this interface.";
+    list isis {
+      key "area-tag";
       description
-        "IS-IS interface parameters.";
+        "IS-IS circuit memberships for this interface.";
+      leaf area-tag {
+        type string;
+        description
+          "Area tag associated with this circuit.";
+      }
       uses interface-config;
     }
   }
@@ -2294,11 +2300,15 @@ module frr-isisd {
   augment "/frr-interface:lib/frr-interface:interface/frr-interface:state" {
     description
       "Extends interface model with IS-IS operational data.";
-    container isis {
-      presence "Present if an IS-IS circuit is defined for this interface.";
+    list isis {
+      key "area-tag";
       description
-        "IS-IS interface operational data.";
-
+        "IS-IS circuit operational data.";
+      leaf area-tag {
+        type string;
+        description
+          "Area tag associated with this circuit.";
+      }
       uses interface-state;
     }
   }

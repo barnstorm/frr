@@ -95,6 +95,84 @@ int isis_instance_destroy(struct nb_cb_destroy_args *args)
 	return NB_OK;
 }
 
+static int isis_instance_iid_validate(struct nb_cb_modify_args *args)
+{
+	const struct lyd_node *instance_dnode = yang_dnode_get_parent(args->dnode, "instance");
+	const struct lyd_node *instance_parent = lyd_parent(instance_dnode);
+	const struct lyd_node *other;
+	struct isis_area *area;
+	uint16_t iid = yang_dnode_get_uint16(args->dnode, NULL);
+	const char *vrf = yang_dnode_get_string(instance_dnode, "vrf");
+
+	LY_LIST_FOR (lyd_child(instance_parent), other) {
+		const char *other_tag;
+
+		if (other == instance_dnode || strcmp(other->schema->name, "instance") ||
+		    !strmatch(yang_dnode_get_string(other, "vrf"), vrf) ||
+		    !yang_dnode_exists(other, "multi-instance-id"))
+			continue;
+		if (yang_dnode_get_uint16(other, "multi-instance-id") != iid)
+			continue;
+
+		other_tag = yang_dnode_get_string(other, "area-tag");
+		snprintf(args->errmsg, args->errmsg_len,
+			 "RFC 8202 instance identifier %u is already used by IS-IS area %s", iid,
+			 other_tag);
+		return NB_ERR_VALIDATION;
+	}
+
+	area = nb_running_get_entry_non_rec(instance_dnode, NULL, false);
+	if (area && area->iid != iid && isis_circuit_list_count(&area->circuit_list)) {
+		snprintf(args->errmsg, args->errmsg_len,
+			 "RFC 8202 instance identifier cannot change while circuits are enabled");
+		return NB_ERR_VALIDATION;
+	}
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-isisd:isis/instance/multi-instance-id
+ */
+int isis_instance_multi_instance_id_modify(struct nb_cb_modify_args *args)
+{
+	struct isis_area *area;
+
+	switch (args->event) {
+	case NB_EV_VALIDATE:
+		return isis_instance_iid_validate(args);
+	case NB_EV_PREPARE:
+	case NB_EV_ABORT:
+		break;
+	case NB_EV_APPLY:
+		area = nb_running_get_entry(args->dnode, NULL, true);
+		area->iid = yang_dnode_get_uint16(args->dnode, NULL);
+		break;
+	}
+
+	return NB_OK;
+}
+
+int isis_instance_multi_instance_id_destroy(struct nb_cb_destroy_args *args)
+{
+	struct isis_area *area;
+
+	if (args->event == NB_EV_VALIDATE) {
+		area = nb_running_get_entry_non_rec(yang_dnode_get_parent(args->dnode, "instance"),
+						    NULL, false);
+		if (area && isis_circuit_list_count(&area->circuit_list)) {
+			snprintf(args->errmsg, args->errmsg_len,
+				 "RFC 8202 instance identifier cannot change while circuits are enabled");
+			return NB_ERR_VALIDATION;
+		}
+	} else if (args->event == NB_EV_APPLY) {
+		area = nb_running_get_entry(args->dnode, NULL, true);
+		area->iid = 0;
+	}
+
+	return NB_OK;
+}
+
 /*
  * XPath: /frr-isisd:isis/instance/is-type
  */
@@ -3674,25 +3752,6 @@ int lib_interface_isis_destroy(struct nb_cb_destroy_args *args)
 	circuit = nb_running_unset_entry(args->dnode);
 
 	isis_circuit_del(circuit);
-
-	return NB_OK;
-}
-
-/*
- * XPath: /frr-interface:lib/interface/frr-isisd:isis/area-tag
- */
-int lib_interface_isis_area_tag_modify(struct nb_cb_modify_args *args)
-{
-	struct isis_circuit *circuit;
-
-	if (args->event == NB_EV_VALIDATE) {
-		circuit = nb_running_get_entry_non_rec(lyd_parent(args->dnode), NULL, false);
-		if (circuit) {
-			snprintf(args->errmsg, args->errmsg_len,
-				 "Changing area tag is not allowed");
-			return NB_ERR_VALIDATION;
-		}
-	}
 
 	return NB_OK;
 }

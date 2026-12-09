@@ -27,9 +27,14 @@ DECLARE_HOOK(isis_if_new_hook, (struct interface *ifp), (ifp));
 
 /* Typesafe list declarations for circuits */
 PREDECL_DLIST(isis_circuit_list);
+PREDECL_DLIST(isis_interface_circuit_list);
 PREDECL_LIST(isis_esn_peer_list);
 
 struct isis_lsp;
+
+struct isis_interface {
+	struct isis_interface_circuit_list_head circuits;
+};
 
 struct password {
 	struct password *next;
@@ -200,6 +205,8 @@ struct isis_circuit {
 
 	/* Typesafe list membership for area->circuit_list */
 	struct isis_circuit_list_item circuit_list_item;
+	/* Typesafe list membership for interface->info */
+	struct isis_interface_circuit_list_item interface_circuit_list_item;
 
 	QOBJ_FIELDS;
 };
@@ -207,11 +214,14 @@ DECLARE_QOBJ_TYPE(isis_circuit);
 
 /* Typesafe list definition for circuit_list */
 DECLARE_DLIST(isis_circuit_list, struct isis_circuit, circuit_list_item);
+DECLARE_DLIST(isis_interface_circuit_list, struct isis_circuit, interface_circuit_list_item);
 
 void isis_circuit_init(void);
 struct isis_circuit *isis_circuit_new(struct interface *ifp, const char *tag);
 void isis_circuit_del(struct isis_circuit *circuit);
 struct isis_circuit *circuit_scan_by_ifp(struct interface *ifp);
+struct isis_circuit *circuit_scan_by_ifp_tag(const struct interface *ifp, const char *tag);
+struct isis_interface *isis_interface_lookup(const struct interface *ifp);
 void isis_circuit_configure(struct isis_circuit *circuit, struct isis_area *area);
 void isis_circuit_deconfigure(struct isis_circuit *circuit, struct isis_area *area);
 void isis_circuit_if_add(struct isis_circuit *circuit, struct interface *ifp);

@@ -636,30 +636,34 @@ static void isis_mpls_te_circuit_ip_update(struct isis_circuit *circuit)
 int isis_mpls_te_update(struct interface *ifp)
 {
 	struct isis_circuit *circuit;
+	struct isis_interface *isis_if;
 	uint8_t rc = 1;
 
 	/* Sanity Check */
 	if (ifp == NULL)
 		return rc;
 
-	/* Get circuit context from interface */
-	circuit = circuit_scan_by_ifp(ifp);
-	if (circuit == NULL)
+	isis_if = isis_interface_lookup(ifp);
+	if (!isis_if)
 		return rc;
 
-	/* Update TE TLVs ... */
-	isis_link_params_update(circuit, ifp);
+	frr_each (isis_interface_circuit_list, &isis_if->circuits, circuit) {
+		/* Update TE TLVs ... */
+		isis_link_params_update(circuit, ifp);
 
-	if (circuit->area && (IS_MPLS_TE(circuit->area->mta) || IS_SRV6_ENABLED(circuit->area)))
-		isis_mpls_te_circuit_ip_update(circuit);
+		if (circuit->area &&
+		    (IS_MPLS_TE(circuit->area->mta) || IS_SRV6_ENABLED(circuit->area)))
+			isis_mpls_te_circuit_ip_update(circuit);
 
-	/* ... and LSP */
-	if (circuit->area && (IS_MPLS_TE(circuit->area->mta) || IS_SRV6_ENABLED(circuit->area)
+		/* ... and LSP */
+		if (circuit->area &&
+		    (IS_MPLS_TE(circuit->area->mta) || IS_SRV6_ENABLED(circuit->area)
 #ifndef FABRICD
-			      || !list_isempty(circuit->area->flex_algos->flex_algos)
+		     || !list_isempty(circuit->area->flex_algos->flex_algos)
 #endif /* ifndef FABRICD */
-				      ))
-		lsp_regenerate_schedule(circuit->area, circuit->is_type, 0);
+			     ))
+			lsp_regenerate_schedule(circuit->area, circuit->is_type, 0);
+	}
 
 	rc = 0;
 	return rc;

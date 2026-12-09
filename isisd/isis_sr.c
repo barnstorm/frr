@@ -972,35 +972,38 @@ int sr_if_addr_update(struct interface *ifp)
 {
 	struct sr_prefix_cfg *pcfgs[SR_ALGORITHM_COUNT] = { NULL };
 	struct isis_circuit *circuit;
+	struct isis_interface *isis_if;
 	struct isis_area *area;
 	struct connected *connected;
 	bool need_lsp_regenerate = false;
 
-	/* Get corresponding circuit */
-	circuit = circuit_scan_by_ifp(ifp);
-	if (!circuit)
+	isis_if = isis_interface_lookup(ifp);
+	if (!isis_if)
 		return 0;
 
-	area = circuit->area;
-	if (!area)
-		return 0;
+	frr_each (isis_interface_circuit_list, &isis_if->circuits, circuit) {
+		area = circuit->area;
+		if (!area)
+			continue;
 
-	frr_each (if_connected, ifp->connected, connected) {
-		for (int i = 0; i < SR_ALGORITHM_COUNT; i++) {
-			pcfgs[i] = isis_sr_cfg_prefix_find(area, connected->address, i);
+		need_lsp_regenerate = false;
+		frr_each (if_connected, ifp->connected, connected) {
+			for (int i = 0; i < SR_ALGORITHM_COUNT; i++) {
+				pcfgs[i] = isis_sr_cfg_prefix_find(area, connected->address, i);
 
-			if (!pcfgs[i])
-				continue;
+				if (!pcfgs[i])
+					continue;
 
-			if (sr_prefix_is_node_sid(ifp, &pcfgs[i]->prefix)) {
-				pcfgs[i]->node_sid = true;
-				need_lsp_regenerate = true;
+				if (sr_prefix_is_node_sid(ifp, &pcfgs[i]->prefix)) {
+					pcfgs[i]->node_sid = true;
+					need_lsp_regenerate = true;
+				}
 			}
 		}
-	}
 
-	if (need_lsp_regenerate)
-		lsp_regenerate_schedule(area, area->is_type, 0);
+		if (need_lsp_regenerate)
+			lsp_regenerate_schedule(area, area->is_type, 0);
+	}
 
 	return 0;
 }

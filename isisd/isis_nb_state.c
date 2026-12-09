@@ -18,21 +18,49 @@
 /*
  * XPath: /frr-interface:lib/interface/state/frr-isisd:isis
  */
-struct yang_data *
-lib_interface_state_isis_get_elem(struct nb_cb_get_elem_args *args)
+const void *lib_interface_state_isis_get_next(struct nb_cb_get_next_args *args)
 {
-	struct interface *ifp;
+	struct isis_circuit *circuit;
+	struct isis_interface *isis_if;
+
+	isis_if = isis_interface_lookup(args->parent_list_entry);
+	if (!isis_if)
+		return NULL;
+
+	circuit = (struct isis_circuit *)args->list_entry;
+	if (!circuit)
+		circuit = isis_interface_circuit_list_first(&isis_if->circuits);
+	else
+		circuit = isis_interface_circuit_list_next(&isis_if->circuits, circuit);
+
+	while (circuit && !circuit->area)
+		circuit = isis_interface_circuit_list_next(&isis_if->circuits, circuit);
+	return circuit;
+}
+
+int lib_interface_state_isis_get_keys(struct nb_cb_get_keys_args *args)
+{
+	const struct isis_circuit *circuit = args->list_entry;
+
+	args->keys->num = 1;
+	strlcpy(args->keys->key[0], circuit->tag, sizeof(args->keys->key[0]));
+	return NB_OK;
+}
+
+const void *lib_interface_state_isis_lookup_entry(struct nb_cb_lookup_entry_args *args)
+{
 	struct isis_circuit *circuit;
 
-	ifp = (struct interface *)args->list_entry;
-	if (!ifp)
-		return NULL;
+	circuit = circuit_scan_by_ifp_tag(args->parent_list_entry, args->keys->key[0]);
+	return circuit && circuit->area ? circuit : NULL;
+}
 
-	circuit = circuit_scan_by_ifp(ifp);
-	if (!circuit || !circuit->area)
-		return NULL;
+struct yang_data *lib_interface_state_isis_area_tag_get_elem(
+	struct nb_cb_get_elem_args *args)
+{
+	const struct isis_circuit *circuit = args->list_entry;
 
-	return yang_data_new(args->xpath, NULL);
+	return yang_data_new_string(args->xpath, circuit->tag);
 }
 
 /*
@@ -42,7 +70,6 @@ lib_interface_state_isis_get_elem(struct nb_cb_get_elem_args *args)
 const void *lib_interface_state_isis_adjacencies_adjacency_get_next(
 	struct nb_cb_get_next_args *args)
 {
-	struct interface *ifp;
 	struct isis_circuit *circuit;
 	struct isis_adjacency *adj = NULL, *adj_next = NULL;
 	struct list *list;
@@ -50,11 +77,7 @@ const void *lib_interface_state_isis_adjacencies_adjacency_get_next(
 
 	/* Get first adjacency. */
 	if (args->list_entry == NULL) {
-		ifp = (struct interface *)args->parent_list_entry;
-		if (!ifp)
-			return NULL;
-
-		circuit = circuit_scan_by_ifp(ifp);
+		circuit = (struct isis_circuit *)args->parent_list_entry;
 		if (!circuit)
 			return NULL;
 
@@ -439,16 +462,7 @@ struct yang_data *
 lib_interface_state_isis_event_counters_adjacency_changes_get_elem(
 	struct nb_cb_get_elem_args *args)
 {
-	struct interface *ifp;
-	struct isis_circuit *circuit;
-
-	ifp = (struct interface *)args->list_entry;
-	if (!ifp)
-		return NULL;
-
-	circuit = circuit_scan_by_ifp(ifp);
-	if (!circuit)
-		return NULL;
+	struct isis_circuit *circuit = (struct isis_circuit *)args->list_entry;
 
 	return yang_data_new_uint32(args->xpath, circuit->adj_state_changes);
 }
@@ -461,19 +475,10 @@ struct yang_data *
 lib_interface_state_isis_event_counters_adjacency_number_get_elem(
 	struct nb_cb_get_elem_args *args)
 {
-	struct interface *ifp;
-	struct isis_circuit *circuit;
+	struct isis_circuit *circuit = (struct isis_circuit *)args->list_entry;
 	struct isis_adjacency *adj;
 	struct listnode *node;
 	uint32_t total = 0;
-
-	ifp = (struct interface *)args->list_entry;
-	if (!ifp)
-		return NULL;
-
-	circuit = circuit_scan_by_ifp(ifp);
-	if (!circuit)
-		return NULL;
 
 	/*
 	 * TODO: keep track of the number of adjacencies instead of calculating
@@ -506,16 +511,7 @@ lib_interface_state_isis_event_counters_adjacency_number_get_elem(
 struct yang_data *lib_interface_state_isis_event_counters_init_fails_get_elem(
 	struct nb_cb_get_elem_args *args)
 {
-	struct interface *ifp;
-	struct isis_circuit *circuit;
-
-	ifp = (struct interface *)args->list_entry;
-	if (!ifp)
-		return NULL;
-
-	circuit = circuit_scan_by_ifp(ifp);
-	if (!circuit)
-		return NULL;
+	struct isis_circuit *circuit = (struct isis_circuit *)args->list_entry;
 
 	return yang_data_new_uint32(args->xpath, circuit->init_failures);
 }
@@ -528,16 +524,7 @@ struct yang_data *
 lib_interface_state_isis_event_counters_adjacency_rejects_get_elem(
 	struct nb_cb_get_elem_args *args)
 {
-	struct interface *ifp;
-	struct isis_circuit *circuit;
-
-	ifp = (struct interface *)args->list_entry;
-	if (!ifp)
-		return NULL;
-
-	circuit = circuit_scan_by_ifp(ifp);
-	if (!circuit)
-		return NULL;
+	struct isis_circuit *circuit = (struct isis_circuit *)args->list_entry;
 
 	return yang_data_new_uint32(args->xpath, circuit->rej_adjacencies);
 }
@@ -550,16 +537,7 @@ struct yang_data *
 lib_interface_state_isis_event_counters_id_len_mismatch_get_elem(
 	struct nb_cb_get_elem_args *args)
 {
-	struct interface *ifp;
-	struct isis_circuit *circuit;
-
-	ifp = (struct interface *)args->list_entry;
-	if (!ifp)
-		return NULL;
-
-	circuit = circuit_scan_by_ifp(ifp);
-	if (!circuit)
-		return NULL;
+	struct isis_circuit *circuit = (struct isis_circuit *)args->list_entry;
 
 	return yang_data_new_uint32(args->xpath, circuit->id_len_mismatches);
 }
@@ -572,16 +550,7 @@ struct yang_data *
 lib_interface_state_isis_event_counters_max_area_addresses_mismatch_get_elem(
 	struct nb_cb_get_elem_args *args)
 {
-	struct interface *ifp;
-	struct isis_circuit *circuit;
-
-	ifp = (struct interface *)args->list_entry;
-	if (!ifp)
-		return NULL;
-
-	circuit = circuit_scan_by_ifp(ifp);
-	if (!circuit)
-		return NULL;
+	struct isis_circuit *circuit = (struct isis_circuit *)args->list_entry;
 
 	return yang_data_new_uint32(args->xpath,
 				    circuit->max_area_addr_mismatches);
@@ -595,16 +564,7 @@ struct yang_data *
 lib_interface_state_isis_event_counters_authentication_type_fails_get_elem(
 	struct nb_cb_get_elem_args *args)
 {
-	struct interface *ifp;
-	struct isis_circuit *circuit;
-
-	ifp = (struct interface *)args->list_entry;
-	if (!ifp)
-		return NULL;
-
-	circuit = circuit_scan_by_ifp(ifp);
-	if (!circuit)
-		return NULL;
+	struct isis_circuit *circuit = (struct isis_circuit *)args->list_entry;
 
 	return yang_data_new_uint32(args->xpath, circuit->auth_type_failures);
 }
@@ -617,16 +577,7 @@ struct yang_data *
 lib_interface_state_isis_event_counters_authentication_fails_get_elem(
 	struct nb_cb_get_elem_args *args)
 {
-	struct interface *ifp;
-	struct isis_circuit *circuit;
-
-	ifp = (struct interface *)args->list_entry;
-	if (!ifp)
-		return NULL;
-
-	circuit = circuit_scan_by_ifp(ifp);
-	if (!circuit)
-		return NULL;
+	struct isis_circuit *circuit = (struct isis_circuit *)args->list_entry;
 
 	return yang_data_new_uint32(args->xpath, circuit->auth_failures);
 }

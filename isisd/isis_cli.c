@@ -101,16 +101,84 @@ void cli_show_router_isis_end(struct vty *vty, const struct lyd_node *dnode)
 	vty_out(vty, "exit\n");
 }
 
+DEFPY_YANG(isis_multi_instance_id, isis_multi_instance_id_cmd,
+	   "[no] multi-instance (1-65535)$iid",
+	   NO_STR
+	   "RFC 8202 Multi-Instance IS-IS\n"
+	   "Instance identifier\n")
+{
+	nb_cli_enqueue_change(vty, "./multi-instance-id", no ? NB_OP_DESTROY : NB_OP_MODIFY,
+			      no ? NULL : iid_str);
+
+	return nb_cli_apply_changes(vty, NULL);
+}
+
+void cli_show_isis_multi_instance_id(struct vty *vty, const struct lyd_node *dnode,
+				     bool show_defaults)
+{
+	vty_out(vty, " multi-instance %u\n", yang_dnode_get_uint16(dnode, NULL));
+}
+
 /*
  * The per-interface IS-IS configuration lives in a container that only exists
  * while the interface is enabled for IS-IS, and the area-tag inside it is
  * mandatory. Enqueueing a change below that container while it is absent
  * recreates it without an area tag and fails validation.
  */
-static const struct lyd_node *isis_iface_cfg_dnode(struct vty *vty)
+static const struct lyd_node *isis_iface_cfg_dnode(struct vty *vty, const char *area_tag)
 {
-	return yang_dnode_getf(vty->candidate_config->dnode, "%s/frr-isisd:isis", VTY_CURR_XPATH);
+	const struct lyd_node *ifp_dnode, *dnode;
+
+	ifp_dnode = yang_dnode_getf(vty->candidate_config->dnode, "%s", VTY_CURR_XPATH);
+	if (!ifp_dnode)
+		return NULL;
+
+	LY_LIST_FOR (lyd_child(ifp_dnode), dnode) {
+		if (strcmp(dnode->schema->name, "isis"))
+			continue;
+		if (!area_tag || strmatch(yang_dnode_get_string(dnode, "area-tag"), area_tag))
+			return dnode;
+	}
+
+	return NULL;
 }
+
+static void isis_cli_enqueue_change(struct vty *vty, const char *xpath,
+				    enum nb_operation operation, const char *value)
+{
+	static const char prefix[] = "./frr-isisd:isis";
+	const struct lyd_node *first, *dnode;
+	char expanded[XPATH_MAXLEN];
+	const char *tag;
+	const char *suffix;
+
+	/*
+	 * Attachment commands carry an explicit list key. Commands which apply
+	 * to circuit behavior fan out to every IS-IS membership on the
+	 * physical interface.
+	 */
+	if (strncmp(xpath, prefix, strlen(prefix)) || xpath[strlen(prefix)] == '[') {
+		nb_cli_enqueue_change(vty, xpath, operation, value);
+		return;
+	}
+
+	first = isis_iface_cfg_dnode(vty, NULL);
+	if (!first) {
+		nb_cli_enqueue_change(vty, xpath, operation, value);
+		return;
+	}
+
+	suffix = xpath + strlen(prefix);
+	LY_LIST_FOR (first, dnode) {
+		if (dnode->schema != first->schema)
+			break;
+		tag = yang_dnode_get_string(dnode, "area-tag");
+		snprintf(expanded, sizeof(expanded), "%s[area-tag='%s']%s", prefix, tag, suffix);
+		nb_cli_enqueue_change(vty, expanded, operation, value);
+	}
+}
+
+#define nb_cli_enqueue_change isis_cli_enqueue_change
 
 /* Say that the CSNP interval is unused on p2p while periodic CSNPs are off. */
 static void isis_warn_csnp_interval_unused(struct vty *vty, bool disabled, bool interval_set)
@@ -164,9 +232,12 @@ DEFPY_YANG(ip_router_isis, ip_router_isis_cmd,
 	   "IS-IS routing protocol\n"
 	   "Routing process tag\n")
 {
-	nb_cli_enqueue_change(vty, "./frr-isisd:isis", NB_OP_CREATE, NULL);
-	nb_cli_enqueue_change(vty, "./frr-isisd:isis/area-tag", NB_OP_MODIFY, tag);
-	nb_cli_enqueue_change(vty, "./frr-isisd:isis/ipv4-routing", NB_OP_MODIFY, "true");
+	char xpath[XPATH_MAXLEN];
+
+	snprintf(xpath, sizeof(xpath), "./frr-isisd:isis[area-tag='%s']", tag);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
+	snprintf(xpath, sizeof(xpath), "./frr-isisd:isis[area-tag='%s']/ipv4-routing", tag);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_MODIFY, "true");
 
 	return nb_cli_apply_changes(vty, NULL);
 }
@@ -185,9 +256,12 @@ DEFPY_YANG(ip6_router_isis, ip6_router_isis_cmd,
 	   "IS-IS routing protocol\n"
 	   "Routing process tag\n")
 {
-	nb_cli_enqueue_change(vty, "./frr-isisd:isis", NB_OP_CREATE, NULL);
-	nb_cli_enqueue_change(vty, "./frr-isisd:isis/area-tag", NB_OP_MODIFY, tag);
-	nb_cli_enqueue_change(vty, "./frr-isisd:isis/ipv6-routing", NB_OP_MODIFY, "true");
+	char xpath[XPATH_MAXLEN];
+
+	snprintf(xpath, sizeof(xpath), "./frr-isisd:isis[area-tag='%s']", tag);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
+	snprintf(xpath, sizeof(xpath), "./frr-isisd:isis[area-tag='%s']/ipv6-routing", tag);
+	nb_cli_enqueue_change(vty, xpath, NB_OP_MODIFY, "true");
 
 	return nb_cli_apply_changes(vty, NULL);
 }
@@ -209,27 +283,35 @@ DEFPY_YANG(no_ip_router_isis, no_ip_router_isis_cmd,
 	   "Routing process tag\n")
 {
 	const struct lyd_node *dnode;
+	const struct lyd_node *next;
 
-	dnode = isis_iface_cfg_dnode(vty);
+	dnode = isis_iface_cfg_dnode(vty, tag);
 	if (!dnode)
 		return CMD_SUCCESS;
 
-	/*
-	 * If both ipv4 and ipv6 are off delete the interface isis container.
-	 */
-	if (strmatch(ip, "ipv6")) {
-		if (!yang_dnode_get_bool(dnode, "ipv4-routing"))
-			nb_cli_enqueue_change(vty, "./frr-isisd:isis", NB_OP_DESTROY, NULL);
-		else
-			nb_cli_enqueue_change(vty, "./frr-isisd:isis/ipv6-routing", NB_OP_MODIFY,
-					      "false");
-	} else {
-		if (!yang_dnode_get_bool(dnode, "ipv6-routing"))
-			nb_cli_enqueue_change(vty, "./frr-isisd:isis", NB_OP_DESTROY, NULL);
-		else
-			nb_cli_enqueue_change(vty, "./frr-isisd:isis/ipv4-routing", NB_OP_MODIFY,
-					      "false");
-	}
+	do {
+		const char *member_tag = yang_dnode_get_string(dnode, "area-tag");
+		char xpath[XPATH_MAXLEN];
+		bool ipv6 = strmatch(ip, "ipv6");
+
+		/*
+		 * If both address families are off, delete only this membership.
+		 */
+		if (!yang_dnode_get_bool(dnode, ipv6 ? "ipv4-routing" : "ipv6-routing")) {
+			snprintf(xpath, sizeof(xpath), "./frr-isisd:isis[area-tag='%s']",
+				 member_tag);
+			nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
+		} else {
+			snprintf(xpath, sizeof(xpath), "./frr-isisd:isis[area-tag='%s']/%s",
+				 member_tag, ipv6 ? "ipv6-routing" : "ipv4-routing");
+			nb_cli_enqueue_change(vty, xpath, NB_OP_MODIFY, "false");
+		}
+
+		next = dnode->next;
+		if (tag || !next || strcmp(next->schema->name, "isis"))
+			break;
+		dnode = next;
+	} while (true);
 
 	return nb_cli_apply_changes(vty, NULL);
 }
@@ -267,7 +349,7 @@ DEFPY_YANG(isis_bfd,
       NO_STR PROTO_HELP
       "Enable BFD support\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
+	if (!isis_iface_cfg_dnode(vty, NULL)) {
 		vty_out(vty, "ISIS is not enabled on this circuit\n");
 		return CMD_SUCCESS;
 	}
@@ -289,7 +371,7 @@ DEFPY_YANG(isis_bfd_profile,
       "Use a pre-configured profile\n"
       "Profile name\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
+	if (!isis_iface_cfg_dnode(vty, NULL)) {
 		vty_out(vty, "ISIS is not enabled on this circuit\n");
 		return CMD_SUCCESS;
 	}
@@ -2677,7 +2759,7 @@ DEFPY_YANG(isis_threeway_adj, isis_threeway_adj_cmd, "[no] isis three-way-handsh
       "IS-IS commands\n"
       "Enable/Disable three-way handshake\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
+	if (!isis_iface_cfg_dnode(vty, NULL)) {
 		vty_out(vty, "ISIS is not enabled on this circuit\n");
 		return CMD_SUCCESS;
 	}
@@ -2705,7 +2787,7 @@ DEFPY_YANG(isis_periodic_csnp, isis_periodic_csnp_cmd, "[no] isis periodic-csnp"
 	   "IS-IS commands\n"
 	   "Enable/Disable periodic CSNPs on point-to-point circuits\n")
 {
-	const struct lyd_node *dnode = isis_iface_cfg_dnode(vty);
+	const struct lyd_node *dnode = isis_iface_cfg_dnode(vty, NULL);
 	bool interval_set;
 
 	if (!dnode) {
@@ -2743,7 +2825,7 @@ DEFPY_YANG(isis_ipv4_over_ipv6_nexthop, isis_ipv4_over_ipv6_nexthop_cmd,
 	   "IS-IS commands\n"
 	   "Route IPv4 over this interface using IPv6 link-local nexthops when it has no IPv4\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
+	if (!isis_iface_cfg_dnode(vty, NULL)) {
 		vty_out(vty, "ISIS is not enabled on this circuit\n");
 		return CMD_SUCCESS;
 	}
@@ -2773,7 +2855,7 @@ DEFPY_YANG(isis_hello_padding, isis_hello_padding_cmd,
 	   "Pad hello packets\n"
 	   "Add padding to hello packets during adjacency formation only.\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
+	if (!isis_iface_cfg_dnode(vty, NULL)) {
 		vty_out(vty, "ISIS is not enabled on this circuit\n");
 		return CMD_SUCCESS;
 	}
@@ -2812,7 +2894,7 @@ DEFPY_YANG(csnp_interval, csnp_interval_cmd,
       "Specify interval for level-1 CSNPs\n"
       "Specify interval for level-2 CSNPs\n")
 {
-	const struct lyd_node *dnode = isis_iface_cfg_dnode(vty);
+	const struct lyd_node *dnode = isis_iface_cfg_dnode(vty, NULL);
 	bool disabled;
 
 	/* On a broadcast circuit the DIS uses the interval: nothing to warn. */
@@ -2935,21 +3017,28 @@ DEFPY_YANG(circuit_topology, circuit_topology_cmd,
       "IPv6 management topology\n"
       "IPv6 dst-src topology\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
+	if (!isis_iface_cfg_dnode(vty, NULL)) {
 		vty_out(vty, "ISIS is not enabled on this circuit\n");
 		return CMD_SUCCESS;
 	}
 
-	nb_cli_enqueue_change(vty, ".", NB_OP_MODIFY, no ? "false" : "true");
-
 	if (strmatch(topology, "ipv4-mgmt"))
-		return nb_cli_apply_changes(vty, "./frr-isisd:isis/multi-topology/ipv4-management");
+		nb_cli_enqueue_change(vty, "./frr-isisd:isis/multi-topology/ipv4-management",
+				      NB_OP_MODIFY, no ? "false" : "true");
 	else if (strmatch(topology, "ipv6-mgmt"))
-		return nb_cli_apply_changes(vty, "./frr-isisd:isis/multi-topology/ipv6-management");
-	if (strmatch(topology, "ipv4-unicast"))
-		return nb_cli_apply_changes(vty, "./frr-isisd:isis/multi-topology/standard");
-	else
-		return nb_cli_apply_changes(vty, "./frr-isisd:isis/multi-topology/%s", topology);
+		nb_cli_enqueue_change(vty, "./frr-isisd:isis/multi-topology/ipv6-management",
+				      NB_OP_MODIFY, no ? "false" : "true");
+	else if (strmatch(topology, "ipv4-unicast"))
+		nb_cli_enqueue_change(vty, "./frr-isisd:isis/multi-topology/standard",
+				      NB_OP_MODIFY, no ? "false" : "true");
+	else {
+		char xpath[XPATH_MAXLEN];
+
+		snprintf(xpath, sizeof(xpath), "./frr-isisd:isis/multi-topology/%s", topology);
+		nb_cli_enqueue_change(vty, xpath, NB_OP_MODIFY, no ? "false" : "true");
+	}
+
+	return nb_cli_apply_changes(vty, NULL);
 }
 
 void cli_show_ip_isis_mt_standard(struct vty *vty, const struct lyd_node *dnode, bool show_defaults)
@@ -3084,7 +3173,7 @@ DEFPY_YANG(isis_network, isis_network_cmd, "[no] isis network point-to-point",
       "Set network type\n"
       "point-to-point network type\n")
 {
-	const struct lyd_node *dnode = isis_iface_cfg_dnode(vty);
+	const struct lyd_node *dnode = isis_iface_cfg_dnode(vty, NULL);
 
 	if (no) {
 		if (dnode && yang_dnode_get_bool(dnode, "disable-p2p-periodic-csnp") &&
@@ -3575,7 +3664,7 @@ DEFPY_YANG(isis_mpls_if_ldp_sync, isis_mpls_if_ldp_sync_cmd,
       "[no] isis mpls ldp-sync",
       NO_STR "IS-IS routing protocol\n" MPLS_STR MPLS_LDP_SYNC_STR)
 {
-	if (!isis_iface_cfg_dnode(vty)) {
+	if (!isis_iface_cfg_dnode(vty, NULL)) {
 		vty_out(vty, "ISIS is not enabled on this circuit\n");
 		return CMD_SUCCESS;
 	}
@@ -3602,7 +3691,7 @@ DEFPY_YANG(isis_mpls_if_ldp_sync_holddown, isis_mpls_if_ldp_sync_holddown_cmd,
       "Time to wait for LDP-SYNC to occur before restoring interface metric\n"
       "Time in seconds\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
+	if (!isis_iface_cfg_dnode(vty, NULL)) {
 		vty_out(vty, "ISIS is not enabled on this circuit\n");
 		return CMD_SUCCESS;
 	}
@@ -3617,7 +3706,7 @@ DEFPY_YANG(no_isis_mpls_if_ldp_sync_holddown, no_isis_mpls_if_ldp_sync_holddown_
       NO_STR "IS-IS routing protocol\n" MPLS_STR NO_MPLS_LDP_SYNC_STR
 	      NO_MPLS_LDP_SYNC_HOLDDOWN_STR "Time in seconds\n")
 {
-	if (!isis_iface_cfg_dnode(vty)) {
+	if (!isis_iface_cfg_dnode(vty, NULL)) {
 		vty_out(vty, "ISIS is not enabled on this circuit\n");
 		return CMD_SUCCESS;
 	}
@@ -3875,6 +3964,7 @@ void isis_cli_init(void)
 	install_element(INTERFACE_NODE, &isis_bfd_profile_cmd);
 
 	install_element(ISIS_NODE, &net_cmd);
+	install_element(ISIS_NODE, &isis_multi_instance_id_cmd);
 
 	install_element(ISIS_NODE, &is_type_cmd);
 	install_element(ISIS_NODE, &no_is_type_cmd);

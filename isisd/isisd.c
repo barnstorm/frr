@@ -458,12 +458,17 @@ struct isis_area *isis_area_create(const char *area_tag, const char *vrf_name)
 
 	if (vrf) {
 		FOR_ALL_INTERFACES (vrf, ifp) {
+			struct isis_interface *isis_if;
+
 			if (ifp->ifindex == IFINDEX_INTERNAL)
 				continue;
 
-			circuit = ifp->info;
-			if (circuit && strmatch(circuit->tag, area->area_tag))
-				isis_area_add_circuit(area, circuit);
+			isis_if = isis_interface_lookup(ifp);
+			if (!isis_if)
+				continue;
+			frr_each (isis_interface_circuit_list, &isis_if->circuits, circuit)
+				if (strmatch(circuit->tag, area->area_tag))
+					isis_area_add_circuit(area, circuit);
 		}
 	}
 
@@ -500,6 +505,22 @@ struct isis_area *isis_area_lookup(const char *area_tag, vrf_id_t vrf_id)
 		if ((area->area_tag == NULL && area_tag == NULL)
 		    || (area->area_tag && area_tag
 			&& strcmp(area->area_tag, area_tag) == 0))
+			return area;
+
+	return NULL;
+}
+
+struct isis_area *isis_area_lookup_by_iid(uint16_t iid, vrf_id_t vrf_id)
+{
+	struct isis_area *area;
+	struct isis *isis;
+
+	isis = isis_lookup_by_vrfid(vrf_id);
+	if (!isis)
+		return NULL;
+
+	frr_each (isis_area_list, &isis->area_list, area)
+		if (area->iid == iid)
 			return area;
 
 	return NULL;

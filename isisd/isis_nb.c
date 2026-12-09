@@ -26,6 +26,14 @@ const struct frr_yang_module_info frr_isisd_info = {
 			.priority = NB_DFLT_PRIORITY - 1,
 		},
 		{
+			.xpath = "/frr-isisd:isis/instance/multi-instance-id",
+			.cbs = {
+				.cli_show = cli_show_isis_multi_instance_id,
+				.modify = isis_instance_multi_instance_id_modify,
+				.destroy = isis_instance_multi_instance_id_destroy,
+			},
+		},
+		{
 			.xpath = "/frr-isisd:isis/instance/is-type",
 			.cbs = {
 				.cli_show = cli_show_isis_is_type,
@@ -977,12 +985,6 @@ const struct frr_yang_module_info frr_isisd_info = {
 			},
 		},
 		{
-			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/area-tag",
-			.cbs = {
-				.modify = lib_interface_isis_area_tag_modify,
-			},
-		},
-		{
 			.xpath = "/frr-interface:lib/interface/frr-isisd:isis/circuit-type",
 			.cbs = {
 				.cli_show = cli_show_ip_isis_circ_type,
@@ -1368,7 +1370,15 @@ const struct frr_yang_module_info frr_isisd_info = {
 		{
 			.xpath = "/frr-interface:lib/interface/state/frr-isisd:isis",
 			.cbs = {
-				.get_elem = lib_interface_state_isis_get_elem,
+				.get_next = lib_interface_state_isis_get_next,
+				.get_keys = lib_interface_state_isis_get_keys,
+				.lookup_entry = lib_interface_state_isis_lookup_entry,
+			}
+		},
+		{
+			.xpath = "/frr-interface:lib/interface/state/frr-isisd:isis/area-tag",
+			.cbs = {
+				.get_elem = lib_interface_state_isis_area_tag_get_elem,
 			}
 		},
 		{
