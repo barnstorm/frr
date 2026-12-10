@@ -7873,13 +7873,13 @@ bool isis_tlvs_iid_supports_itid(const struct isis_tlvs *tlvs, uint16_t itid)
 
 enum isis_iid_tlv_match isis_tlvs_iid_match(const struct isis_tlvs *tlvs,
 					    enum isis_iid_pdu_type pdu_type, uint16_t local_iid,
-					    bool p2p, bool destination_known,
+					    uint16_t local_itid, bool p2p, bool destination_known,
 					    bool destination_is_mi)
 {
 	enum isis_iid_tlv_status status;
-	uint16_t iid, itid;
+	uint16_t iid;
 
-	status = isis_tlvs_iid_status(tlvs, pdu_type, &iid, &itid);
+	status = isis_tlvs_iid_status(tlvs, pdu_type, &iid, NULL);
 	if (!local_iid) {
 		if (destination_known && destination_is_mi)
 			return ISIS_IID_TLV_MISMATCH;
@@ -7896,7 +7896,8 @@ enum isis_iid_tlv_match isis_tlvs_iid_match(const struct isis_tlvs *tlvs,
 
 	if (destination_known && !destination_is_mi)
 		return ISIS_IID_TLV_MISMATCH;
-	if (status == ISIS_IID_TLV_VALID && iid == local_iid && !itid)
+	if (status == ISIS_IID_TLV_VALID && iid == local_iid &&
+	    isis_tlvs_iid_supports_itid(tlvs, local_itid))
 		return ISIS_IID_TLV_MATCH;
 
 	return ISIS_IID_TLV_MISMATCH;
@@ -8478,13 +8479,14 @@ void isis_tlvs_add_lsp_entry(struct isis_tlvs *tlvs, struct isis_lsp *lsp)
 	append_item(&tlvs->lsp_entries, (struct isis_item *)entry);
 }
 
-void isis_tlvs_add_csnp_entries(struct isis_tlvs *tlvs, uint8_t *start_id, uint8_t *stop_id,
-				uint16_t num_lsps, struct lspdb_head *head,
-				struct isis_lsp **last_lsp)
+void isis_tlvs_add_csnp_entries(struct isis_tlvs *tlvs, struct isis_circuit *circuit,
+				uint8_t *start_id, uint8_t *stop_id, uint16_t num_lsps,
+				struct lspdb_head *head, struct isis_lsp **last_lsp, bool *filtered)
 {
 	struct isis_lsp searchfor;
 	struct isis_lsp *first, *lsp;
 
+	*filtered = false;
 	memcpy(&searchfor.hdr.lsp_id, start_id, sizeof(searchfor.hdr.lsp_id));
 	first = lspdb_find_gteq(head, &searchfor);
 	if (!first)
@@ -8495,6 +8497,11 @@ void isis_tlvs_add_csnp_entries(struct isis_tlvs *tlvs, uint8_t *start_id, uint8
 		    tlvs->lsp_entries.count == num_lsps)
 			break;
 
+		if (!isis_topology_snp_entry_included(circuit->area->standard_topology, circuit,
+						      lsp)) {
+			*filtered = true;
+			continue;
+		}
 		isis_tlvs_add_lsp_entry(tlvs, lsp);
 		*last_lsp = lsp;
 	}

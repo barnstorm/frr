@@ -862,7 +862,7 @@ enum isis_iid_tlv_status isis_tlvs_iid_status(const struct isis_tlvs *tlvs,
 bool isis_tlvs_iid_supports_itid(const struct isis_tlvs *tlvs, uint16_t itid);
 enum isis_iid_tlv_match isis_tlvs_iid_match(const struct isis_tlvs *tlvs,
 					    enum isis_iid_pdu_type pdu_type, uint16_t local_iid,
-					    bool p2p, bool destination_known,
+					    uint16_t local_itid, bool p2p, bool destination_known,
 					    bool destination_is_mi);
 
 #define ISIS_EXTENDED_IP_REACH_DOWN   0x80
@@ -903,9 +903,11 @@ struct isis_adjacency;
 void isis_tlvs_to_adj(struct isis_tlvs *tlvs, struct isis_adjacency *adj, bool *changed);
 bool isis_tlvs_own_snpa_found(struct isis_tlvs *tlvs, uint8_t *snpa);
 void isis_tlvs_add_lsp_entry(struct isis_tlvs *tlvs, struct isis_lsp *lsp);
-void isis_tlvs_add_csnp_entries(struct isis_tlvs *tlvs, uint8_t *start_id, uint8_t *stop_id,
-				uint16_t num_lsps, struct lspdb_head *lspdb,
-				struct isis_lsp **last_lsp);
+struct isis_circuit;
+void isis_tlvs_add_csnp_entries(struct isis_tlvs *tlvs, struct isis_circuit *circuit,
+				uint8_t *start_id, uint8_t *stop_id, uint16_t num_lsps,
+				struct lspdb_head *lspdb, struct isis_lsp **last_lsp,
+				bool *filtered);
 void isis_tlvs_set_dynamic_hostname(struct isis_tlvs *tlvs, const char *hostname);
 struct isis_router_cap *isis_tlvs_init_router_capability(struct isis_tlvs *tlvs);
 

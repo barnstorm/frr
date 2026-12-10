@@ -35,6 +35,7 @@ DECLARE_MGROUP(ISISD);
 PREDECL_DLIST(isis_instance_list);
 PREDECL_DLIST(isis_area_list);
 PREDECL_DLIST(isis_area_adj_list);
+PREDECL_DLIST(isis_mi_topology_list);
 
 #ifdef FABRICD
 static const bool fabricd = true;
@@ -133,6 +134,31 @@ struct lsp_refresh_arg {
 	int level;
 };
 
+struct isis_mi_topology {
+	struct isis_area *area;
+	uint16_t itid;
+	struct list *extensions;
+	struct isis_mi_topology_list_item topology_list_item;
+};
+DECLARE_DLIST(isis_mi_topology_list, struct isis_mi_topology, topology_list_item);
+
+DECLARE_HOOK(isis_topology_new_hook, (struct isis_mi_topology *topology),
+	     (topology));
+DECLARE_HOOK(isis_topology_del_hook, (struct isis_mi_topology *topology),
+	     (topology));
+DECLARE_HOOK(isis_topology_source_id_hook,
+	     (struct isis_mi_topology *topology, struct isis_circuit *circuit,
+	      uint8_t *source_id),
+	     (topology, circuit, source_id));
+DECLARE_HOOK(isis_topology_lsp_flood_hook,
+	     (struct isis_mi_topology *topology, struct isis_circuit *circuit,
+	      const struct isis_lsp *lsp, bool *allow),
+	     (topology, circuit, lsp, allow));
+DECLARE_HOOK(isis_topology_snp_entry_hook,
+	     (struct isis_mi_topology *topology, struct isis_circuit *circuit,
+	      const struct isis_lsp *lsp, bool *include),
+	     (topology, circuit, lsp, include));
+
 /* for yang configuration */
 enum isis_metric_style {
 	ISIS_NARROW_METRIC = 0,
@@ -199,6 +225,8 @@ struct isis_area {
 	/* RFC 8202 Instance Identifier; zero is the standard instance. */
 	uint16_t iid;
 	uint64_t mi_unmatched_pdus;
+	struct isis_mi_topology_list_head topologies;
+	struct isis_mi_topology *standard_topology;
 	/* area addresses for this area      */
 	struct iso_address_list_head area_addrs;
 	uint16_t max_lsp_lifetime[ISIS_LEVELS];
@@ -347,6 +375,19 @@ void isis_area_address_delete(void *arg);
 struct isis_area *isis_area_create(const char *, const char *);
 struct isis_area *isis_area_lookup(const char *, vrf_id_t vrf_id);
 struct isis_area *isis_area_lookup_by_iid(uint16_t iid, vrf_id_t vrf_id);
+struct isis_mi_topology *isis_area_topology_add(struct isis_area *area, uint16_t itid);
+void isis_area_topology_remove(struct isis_area *area, uint16_t itid);
+struct isis_mi_topology *isis_area_topology_lookup(struct isis_area *area, uint16_t itid);
+void *isis_topology_extension_get(struct isis_mi_topology *topology, const char *name);
+void isis_topology_extension_set(struct isis_mi_topology *topology, const char *name, void *data,
+				 void (*destroy)(void *));
+void isis_topology_extension_clear(struct isis_mi_topology *topology, const char *name);
+void isis_topology_source_id(struct isis_mi_topology *topology, struct isis_circuit *circuit,
+			     uint8_t *source_id);
+bool isis_topology_lsp_flood_allowed(struct isis_mi_topology *topology,
+				     struct isis_circuit *circuit, const struct isis_lsp *lsp);
+bool isis_topology_snp_entry_included(struct isis_mi_topology *topology,
+				      struct isis_circuit *circuit, const struct isis_lsp *lsp);
 struct isis_area *isis_area_lookup_by_vrf(const char *area_tag,
 					  const char *vrf_name);
 struct isis_area *isis_area_lookup_by_sysid(const uint8_t *sysid);

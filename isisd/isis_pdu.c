@@ -48,6 +48,15 @@
 #include "isisd/isis_pdu_counter.h"
 #include "isisd/isis_nb.h"
 
+static void put_topology_source_id(struct isis_circuit *circuit)
+{
+	uint8_t source_id[ISIS_SYS_ID_LEN];
+
+	memcpy(source_id, circuit->isis->sysid, sizeof(source_id));
+	isis_topology_source_id(circuit->area->standard_topology, circuit, source_id);
+	stream_put(circuit->snd_stream, source_id, sizeof(source_id));
+}
+
 static int ack_lsp(struct isis_lsp_hdr *hdr, struct isis_circuit *circuit,
 		   int level)
 {
@@ -67,13 +76,13 @@ static int ack_lsp(struct isis_lsp_hdr *hdr, struct isis_circuit *circuit,
 	lenp = stream_get_endp(circuit->snd_stream);
 
 	stream_putw(circuit->snd_stream, 0); /* PDU length  */
-	stream_put(circuit->snd_stream, circuit->isis->sysid, ISIS_SYS_ID_LEN);
+	put_topology_source_id(circuit);
 	stream_putc(circuit->snd_stream, circuit->idx);
 	if (circuit->area->iid) {
 		stream_putc(circuit->snd_stream, ISIS_TLV_IID);
 		stream_putc(circuit->snd_stream, 4);
 		stream_putw(circuit->snd_stream, circuit->area->iid);
-		stream_putw(circuit->snd_stream, 0);
+		stream_putw(circuit->snd_stream, circuit->area->standard_topology->itid);
 	}
 	stream_putc(circuit->snd_stream, 9);  /* code */
 	stream_putc(circuit->snd_stream, 16); /* len */
@@ -804,10 +813,10 @@ static void note_p2p_iid_capability(struct isis_circuit *circuit, const struct i
 
 static bool add_iid_tlv(struct isis_circuit *circuit, struct isis_tlvs *tlvs, bool iih)
 {
-	const uint16_t itid_zero[] = { 0 };
+	uint16_t itid = circuit->area->standard_topology->itid;
 
 	if (circuit->area->iid)
-		return isis_tlvs_add_iid(tlvs, circuit->area->iid, itid_zero, 1);
+		return isis_tlvs_add_iid(tlvs, circuit->area->iid, &itid, 1);
 	if (iih && circuit->circ_type == CIRCUIT_T_P2P &&
 	    isis_interface_has_nonzero_iid(circuit->interface))
 		return isis_tlvs_add_iid(tlvs, 0, NULL, 0);
@@ -960,6 +969,7 @@ static int process_hello(uint8_t pdu_type, struct isis_circuit *circuit,
 	}
 
 	iid_match = isis_tlvs_iid_match(iih.tlvs, ISIS_IID_PDU_IIH, circuit->area->iid,
+					circuit->area->standard_topology->itid,
 					circuit->circ_type == CIRCUIT_T_P2P,
 					circuit->recv_dst_known, circuit->recv_dst_is_mi);
 	if (iid_match == ISIS_IID_TLV_MISMATCH) {
@@ -1257,6 +1267,7 @@ static int process_lsp(uint8_t pdu_type, struct isis_circuit *circuit,
 	}
 
 	if (isis_tlvs_iid_match(tlvs, ISIS_IID_PDU_LSP, circuit->area->iid,
+				circuit->area->standard_topology->itid,
 				circuit->circ_type == CIRCUIT_T_P2P, circuit->recv_dst_known,
 				circuit->recv_dst_is_mi) != ISIS_IID_TLV_MATCH) {
 		circuit->area->mi_unmatched_pdus++;
@@ -1701,6 +1712,7 @@ static int process_snp(uint8_t pdu_type, struct isis_circuit *circuit,
 	}
 
 	if (isis_tlvs_iid_match(tlvs, ISIS_IID_PDU_SNP, circuit->area->iid,
+				circuit->area->standard_topology->itid,
 				circuit->circ_type == CIRCUIT_T_P2P, circuit->recv_dst_known,
 				circuit->recv_dst_is_mi) != ISIS_IID_TLV_MATCH) {
 		circuit->area->mi_unmatched_pdus++;
@@ -2168,7 +2180,7 @@ static void put_hello_hdr(struct isis_circuit *circuit, int level,
 	fill_fixed_hdr(pdu_type, circuit->snd_stream);
 
 	stream_putc(circuit->snd_stream, circuit->is_type);
-	stream_put(circuit->snd_stream, circuit->isis->sysid, ISIS_SYS_ID_LEN);
+	put_topology_source_id(circuit);
 
 	uint32_t holdtime = circuit->hello_multiplier[level - 1]
 			    * circuit->hello_interval[level - 1];
@@ -2482,7 +2494,7 @@ int send_csnp(struct isis_circuit *circuit, int level)
 	size_t len_pointer = stream_get_endp(circuit->snd_stream);
 
 	stream_putw(circuit->snd_stream, 0);
-	stream_put(circuit->snd_stream, circuit->isis->sysid, ISIS_SYS_ID_LEN);
+	put_topology_source_id(circuit);
 	/* with zero circuit id - ref 9.10, 9.11 */
 	stream_putc(circuit->snd_stream, 0);
 
@@ -2538,9 +2550,13 @@ int send_csnp(struct isis_circuit *circuit, int level)
 		esn_add(circuit, tlvs);
 
 		struct isis_lsp *last_lsp;
-		isis_tlvs_add_csnp_entries(tlvs, start, stop, num_lsps,
-					   &circuit->area->lspdb[level - 1],
-					   &last_lsp);
+		bool filtered;
+		isis_tlvs_add_csnp_entries(tlvs, circuit, start, stop, num_lsps,
+					   &circuit->area->lspdb[level - 1], &last_lsp, &filtered);
+		if (!tlvs->lsp_entries.count && filtered) {
+			isis_free_tlvs(tlvs);
+			return ISIS_OK;
+		}
 		/*
 		 * Update the stop lsp_id before encoding this CSNP.
 		 */
@@ -2678,7 +2694,7 @@ static int send_psnp(int level, struct isis_circuit *circuit)
 
 	size_t len_pointer = stream_get_endp(circuit->snd_stream);
 	stream_putw(circuit->snd_stream, 0); /* length is filled in later */
-	stream_put(circuit->snd_stream, circuit->isis->sysid, ISIS_SYS_ID_LEN);
+	put_topology_source_id(circuit);
 	stream_putc(circuit->snd_stream, circuit->idx);
 
 	struct isis_passwd *passwd = (level == ISIS_LEVEL1)
@@ -2723,6 +2739,9 @@ static int send_psnp(int level, struct isis_circuit *circuit)
 		}
 
 		frr_each (lspdb, &circuit->area->lspdb[level - 1], lsp) {
+			if (!isis_topology_snp_entry_included(circuit->area->standard_topology,
+							      circuit, lsp))
+				continue;
 			if (ISIS_CHECK_FLAG(lsp->SSNflags, circuit))
 				isis_tlvs_add_lsp_entry(tlvs, lsp);
 
@@ -2833,6 +2852,8 @@ void send_lsp(struct isis_circuit *circuit, struct isis_lsp *lsp,
 	if (isis_circuit_suppressed_by_legacy_peer(circuit))
 		goto out;
 	if (circuit->state != C_STATE_UP || circuit->is_passive == 1)
+		goto out;
+	if (!isis_topology_lsp_flood_allowed(circuit->area->standard_topology, circuit, lsp))
 		goto out;
 
 	/*

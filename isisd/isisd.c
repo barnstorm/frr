@@ -78,6 +78,8 @@ DEFINE_MGROUP(ISISD, "isisd");
 
 DEFINE_MTYPE_STATIC(ISISD, ISIS,      "ISIS process");
 DEFINE_MTYPE_STATIC(ISISD, ISIS_NAME, "ISIS process name");
+DEFINE_MTYPE_STATIC(ISISD, ISIS_TOPOLOGY, "ISIS MI topology");
+DEFINE_MTYPE_STATIC(ISISD, ISIS_TOPOLOGY_EXTENSION, "ISIS MI topology extension");
 DEFINE_MTYPE_STATIC(ISISD, ISIS_AREA, "ISIS area");
 DEFINE_MTYPE(ISISD, ISIS_AREA_ADDR,   "ISIS area address");
 DEFINE_MTYPE(ISISD, ISIS_ACL_NAME,    "ISIS access-list name");
@@ -98,6 +100,152 @@ struct event *t_isis_cfg;
 #ifndef FABRICD
 DEFINE_HOOK(isis_hook_db_overload, (const struct isis_area *area), (area));
 #endif /* ifndef FABRICD */
+
+DEFINE_HOOK(isis_topology_new_hook, (struct isis_mi_topology *topology),
+	    (topology));
+DEFINE_HOOK(isis_topology_del_hook, (struct isis_mi_topology *topology),
+	    (topology));
+DEFINE_HOOK(isis_topology_source_id_hook,
+	    (struct isis_mi_topology *topology, struct isis_circuit *circuit,
+	     uint8_t *source_id),
+	    (topology, circuit, source_id));
+DEFINE_HOOK(isis_topology_lsp_flood_hook,
+	    (struct isis_mi_topology *topology, struct isis_circuit *circuit,
+	     const struct isis_lsp *lsp, bool *allow),
+	    (topology, circuit, lsp, allow));
+DEFINE_HOOK(isis_topology_snp_entry_hook,
+	    (struct isis_mi_topology *topology, struct isis_circuit *circuit,
+	     const struct isis_lsp *lsp, bool *include),
+	    (topology, circuit, lsp, include));
+
+struct isis_topology_extension {
+	char *name;
+	void *data;
+	void (*destroy)(void *data);
+};
+
+static void isis_topology_extension_free(struct isis_topology_extension *extension)
+{
+	if (extension->destroy)
+		extension->destroy(extension->data);
+	XFREE(MTYPE_ISIS_TOPOLOGY_EXTENSION, extension->name);
+	XFREE(MTYPE_ISIS_TOPOLOGY_EXTENSION, extension);
+}
+
+static void isis_topology_extension_del(void *arg)
+{
+	isis_topology_extension_free(arg);
+}
+
+struct isis_mi_topology *isis_area_topology_add(struct isis_area *area, uint16_t itid)
+{
+	struct isis_mi_topology *topology = isis_area_topology_lookup(area, itid);
+
+	if (topology)
+		return topology;
+
+	topology = XCALLOC(MTYPE_ISIS_TOPOLOGY, sizeof(*topology));
+	topology->area = area;
+	topology->itid = itid;
+	topology->extensions = list_new();
+	topology->extensions->del = isis_topology_extension_del;
+	isis_mi_topology_list_add_tail(&area->topologies, topology);
+	if (!itid)
+		area->standard_topology = topology;
+	hook_call(isis_topology_new_hook, topology);
+	return topology;
+}
+
+static void isis_topology_del(struct isis_mi_topology *topology)
+{
+	hook_call(isis_topology_del_hook, topology);
+	list_delete(&topology->extensions);
+	isis_mi_topology_list_del(&topology->area->topologies, topology);
+	XFREE(MTYPE_ISIS_TOPOLOGY, topology);
+}
+
+struct isis_mi_topology *isis_area_topology_lookup(struct isis_area *area, uint16_t itid)
+{
+	struct isis_mi_topology *topology;
+
+	frr_each (isis_mi_topology_list, &area->topologies, topology)
+		if (topology->itid == itid)
+			return topology;
+
+	return NULL;
+}
+
+void isis_area_topology_remove(struct isis_area *area, uint16_t itid)
+{
+	struct isis_mi_topology *topology;
+
+	if (!itid)
+		return;
+	topology = isis_area_topology_lookup(area, itid);
+	if (topology)
+		isis_topology_del(topology);
+}
+
+void *isis_topology_extension_get(struct isis_mi_topology *topology, const char *name)
+{
+	struct isis_topology_extension *extension;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(topology->extensions, node, extension))
+		if (strmatch(extension->name, name))
+			return extension->data;
+	return NULL;
+}
+
+void isis_topology_extension_clear(struct isis_mi_topology *topology, const char *name)
+{
+	struct isis_topology_extension *extension;
+	struct listnode *node, *next;
+
+	for (ALL_LIST_ELEMENTS(topology->extensions, node, next, extension))
+		if (strmatch(extension->name, name)) {
+			listnode_delete(topology->extensions, extension);
+			isis_topology_extension_free(extension);
+			break;
+		}
+}
+
+void isis_topology_extension_set(struct isis_mi_topology *topology, const char *name, void *data,
+				 void (*destroy)(void *))
+{
+	struct isis_topology_extension *extension;
+
+	isis_topology_extension_clear(topology, name);
+	extension = XCALLOC(MTYPE_ISIS_TOPOLOGY_EXTENSION, sizeof(*extension));
+	extension->name = XSTRDUP(MTYPE_ISIS_TOPOLOGY_EXTENSION, name);
+	extension->data = data;
+	extension->destroy = destroy;
+	listnode_add(topology->extensions, extension);
+}
+
+void isis_topology_source_id(struct isis_mi_topology *topology, struct isis_circuit *circuit,
+			     uint8_t *source_id)
+{
+	hook_call(isis_topology_source_id_hook, topology, circuit, source_id);
+}
+
+bool isis_topology_lsp_flood_allowed(struct isis_mi_topology *topology,
+				     struct isis_circuit *circuit, const struct isis_lsp *lsp)
+{
+	bool allow = true;
+
+	hook_call(isis_topology_lsp_flood_hook, topology, circuit, lsp, &allow);
+	return allow;
+}
+
+bool isis_topology_snp_entry_included(struct isis_mi_topology *topology,
+				      struct isis_circuit *circuit, const struct isis_lsp *lsp)
+{
+	bool include = true;
+
+	hook_call(isis_topology_snp_entry_hook, topology, circuit, lsp, &include);
+	return include;
+}
 
 /*
  * Prototypes.
@@ -366,6 +514,7 @@ struct isis_area *isis_area_create(const char *area_tag, const char *vrf_name)
 	isis_circuit_list_init(&area->circuit_list);
 	isis_area_adj_list_init(&area->adjacency_list);
 	iso_address_list_init(&area->area_addrs);
+	isis_mi_topology_list_init(&area->topologies);
 
 	if (!CHECK_FLAG(im->options, F_ISIS_UNIT_TEST))
 		event_add_timer(master, lsp_tick, area, 1, &area->t_tick);
@@ -455,6 +604,7 @@ struct isis_area *isis_area_create(const char *area_tag, const char *vrf_name)
 	area->bfd_force_spf_refresh = false;
 
 	QOBJ_REG(area, isis_area);
+	isis_area_topology_add(area, 0);
 
 	if (vrf) {
 		FOR_ALL_INTERFACES (vrf, ifp) {
@@ -572,12 +722,20 @@ int isis_area_get(struct vty *vty, const char *area_tag)
 void isis_area_destroy(struct isis_area *area)
 {
 	struct isis_circuit *circuit;
+	struct isis_mi_topology *topology;
 	struct iso_address *addr;
 
 	QOBJ_UNREG(area);
 
 	if (fabricd)
 		fabricd_finish(area->fabricd);
+
+	frr_each_safe (isis_mi_topology_list, &area->topologies, topology)
+		if (topology != area->standard_topology)
+			isis_topology_del(topology);
+	isis_topology_del(area->standard_topology);
+	isis_mi_topology_list_fini(&area->topologies);
+	area->standard_topology = NULL;
 
 	/*
 	 * Must destroy LSP database before circuit list, because lsp_destroy
