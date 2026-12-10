@@ -963,9 +963,11 @@ static int process_hello(uint8_t pdu_type, struct isis_circuit *circuit,
 					circuit->circ_type == CIRCUIT_T_P2P,
 					circuit->recv_dst_known, circuit->recv_dst_is_mi);
 	if (iid_match == ISIS_IID_TLV_MISMATCH) {
+		circuit->area->mi_unmatched_pdus++;
 		if (IS_DEBUG_ADJ_PACKETS)
 			zlog_debug("ISIS-Adj (%s): IID/ITID mismatch in %s on %s",
 				   circuit->area->area_tag, pdu_name, circuit->interface->name);
+		retval = ISIS_OK;
 		goto out;
 	}
 	if (p2p_hello && circuit->area->iid && iid_match != ISIS_IID_TLV_LEGACY_P2P &&
@@ -1020,8 +1022,10 @@ static int process_hello(uint8_t pdu_type, struct isis_circuit *circuit,
 	}
 
 	note_p2p_iid_capability(circuit, iih.tlvs);
-	if (iid_match == ISIS_IID_TLV_LEGACY_P2P)
+	if (iid_match == ISIS_IID_TLV_LEGACY_P2P) {
+		retval = ISIS_OK;
 		goto out;
+	}
 
 	if (!memcmp(iih.sys_id, circuit->isis->sysid, ISIS_SYS_ID_LEN)) {
 		zlog_warn(
@@ -1255,9 +1259,11 @@ static int process_lsp(uint8_t pdu_type, struct isis_circuit *circuit,
 	if (isis_tlvs_iid_match(tlvs, ISIS_IID_PDU_LSP, circuit->area->iid,
 				circuit->circ_type == CIRCUIT_T_P2P, circuit->recv_dst_known,
 				circuit->recv_dst_is_mi) != ISIS_IID_TLV_MATCH) {
+		circuit->area->mi_unmatched_pdus++;
 		if (IS_DEBUG_UPDATE_PACKETS)
 			zlog_debug("ISIS-Upd (%s): IID/ITID mismatch in LSP on %s",
 				   circuit->area->area_tag, circuit->interface->name);
+		retval = ISIS_OK;
 		goto out;
 	}
 
@@ -1697,9 +1703,11 @@ static int process_snp(uint8_t pdu_type, struct isis_circuit *circuit,
 	if (isis_tlvs_iid_match(tlvs, ISIS_IID_PDU_SNP, circuit->area->iid,
 				circuit->circ_type == CIRCUIT_T_P2P, circuit->recv_dst_known,
 				circuit->recv_dst_is_mi) != ISIS_IID_TLV_MATCH) {
+		circuit->area->mi_unmatched_pdus++;
 		if (IS_DEBUG_SNP_PACKETS)
 			zlog_debug("ISIS-Snp (%s): IID/ITID mismatch in SNP on %s",
 				   circuit->area->area_tag, circuit->interface->name);
+		retval = ISIS_OK;
 		goto out;
 	}
 

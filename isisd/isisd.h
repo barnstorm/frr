@@ -198,6 +198,7 @@ struct isis_area {
 	char *area_tag;
 	/* RFC 8202 Instance Identifier; zero is the standard instance. */
 	uint16_t iid;
+	uint64_t mi_unmatched_pdus;
 	/* area addresses for this area      */
 	struct iso_address_list_head area_addrs;
 	uint16_t max_lsp_lifetime[ISIS_LEVELS];

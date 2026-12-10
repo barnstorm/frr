@@ -29,15 +29,27 @@ must be too.
 ISIS router
 ===========
 
-To start the ISIS process you have to specify the ISIS router. As of this
-writing, *isisd* does not support multiple ISIS processes.
+To start an ISIS routing instance, specify the ISIS router process name. Multiple
+named instances can participate in RFC 8202 Multi-Instance IS-IS and share a
+physical interface, while retaining separate adjacencies and link-state
+databases.
 
 .. clicmd:: router isis WORD [vrf NAME]
 
-   Enable or disable the ISIS process by specifying the ISIS domain with
-   'WORD'.  *isisd* does not yet support multiple ISIS processes but you must
-   specify the name of ISIS process. The ISIS process name 'WORD' is then used
-   for interface (see command :clicmd:`ip router isis WORD`).
+   Enable or disable an ISIS instance identified by ``WORD``. The process name
+   is used for interface attachment (see command
+   :clicmd:`ip router isis WORD`).
+
+.. clicmd:: multi-instance (1-65535)
+
+   Assign a non-zero :rfc:`8202` Instance Identifier (IID) to this IS-IS
+   instance. An instance without this command uses IID 0, the standard
+   instance understood by legacy routers. IIDs must be unique within a VRF.
+
+   The current implementation associates phase-1 instances with Instance
+   Topology Identifier (ITID) 0. Thus RFC 5120 Multi-Topology continues to
+   operate inside each IID. Support for multiple non-zero ITIDs and independent
+   ITID update processes is not yet provided.
 
 .. clicmd:: net XX.XXXX. ... .XXX.XX
    :daemon: isisd
@@ -234,10 +246,32 @@ ISIS interface
 
 .. clicmd:: <ip|ipv6> router isis WORD
 
-   Activate ISIS adjacency on this interface. Note that the name of ISIS
+   Activate ISIS adjacency on this interface. The name of the ISIS
    instance must be the same as the one used to configure the ISIS process (see
    command :clicmd:`router isis WORD`). To enable IPv4, issue ``ip router isis
-   WORD``; to enable IPv6, issue ``ipv6 router isis WORD``.
+   WORD``; to enable IPv6, issue ``ipv6 router isis WORD``. The command may be
+   repeated with different names to attach multiple RFC 8202 instances to one
+   physical interface.
+
+RFC 8202 transport and interoperability
+---------------------------------------
+
+Non-zero-IID IS-IS PDUs carry an Instance Identifier TLV and use the
+``AllL1MI-ISs``/``AllL2MI-ISs`` multicast addresses. PDUs whose IID or
+destination multicast address does not match the receiving logical circuit
+are excluded before authentication or adjacency and LSDB processing.
+
+For point-to-point operation, a non-zero instance requires the RFC 5303
+three-way adjacency exchange even if three-way operation was disabled for
+legacy instance 0. An MI-capable router includes IID-TLV 0 in instance-0
+P2P Hellos when another non-zero instance shares the circuit. After receiving
+a valid P2P Hello without an IID-TLV, the router suppresses all non-zero
+instance PDUs on that physical circuit. Instance 0 continues to operate with
+the legacy peer.
+
+IID and ITID 0 are present in ``show isis summary`` and in the interface,
+neighbor, and database JSON output. ``show isis summary`` also reports
+unmatched demultiplexed PDU counts for each instance.
 
 BFD monitoring can be enabled for IS-IS adjacencies on an interface with
 :clicmd:`isis bfd`. BFD provides faster failure detection than the IS-IS hello

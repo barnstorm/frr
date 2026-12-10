@@ -102,6 +102,26 @@ def test_lan_instance_isolation(tgen):
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
     assert result is None, result
 
+    for router in tgen.routers().values():
+        summary = json.loads(router.vtysh_cmd("show isis summary json"))
+        iids = {
+            area["area"]: area["iid"] for area in summary["vrfs"][0]["areas"]
+        }
+        assert iids == {"CORE": 0, "APP": 42}
+        assert all(area["itid"] == 0 for area in summary["vrfs"][0]["areas"])
+
+        for command in ("show isis interface json", "show isis neighbor json"):
+            output = json.loads(router.vtysh_cmd(command))
+            assert {area["area"]: area["itid"] for area in output["areas"]} == {
+                "CORE": 0,
+                "APP": 0,
+            }
+
+        database = json.loads(router.vtysh_cmd("show isis database json"))
+        assert {
+            area["area"]["name"]: area["area"]["itid"]
+            for area in database["areas"]
+        } == {"CORE": 0, "APP": 0}
 
 def _check_p2p(tgen):
     for router in tgen.routers().values():

@@ -1090,6 +1090,8 @@ int show_isis_interface_common_json(struct json_object *json,
 						       area->area_tag
 							       ? area->area_tag
 							       : "null");
+				json_object_int_add(area_json, "iid", area->iid);
+				json_object_int_add(area_json, "itid", 0);
 				circuits_json = json_object_new_array();
 				json_object_object_add(area_json, "circuits",
 						       circuits_json);
@@ -1124,6 +1126,8 @@ int show_isis_interface_common_json(struct json_object *json,
 			json_object_string_add(area_json, "area",
 					       area->area_tag ? area->area_tag
 							      : "null");
+			json_object_int_add(area_json, "iid", area->iid);
+			json_object_int_add(area_json, "itid", 0);
 
 			circuits_json = json_object_new_array();
 			json_object_object_add(area_json, "circuits",
@@ -1168,6 +1172,7 @@ int show_isis_interface_common_vty(struct vty *vty, const char *ifname,
 		frr_each (isis_instance_list, &im->isis, isis) {
 			frr_each (isis_area_list, &isis->area_list, area) {
 				vty_out(vty, "Area %s:\n", area->area_tag);
+				vty_out(vty, "  Instance ID: %u, ITID: 0\n", area->iid);
 
 				if (detail == ISIS_UI_LEVEL_BRIEF)
 					vty_out(vty,
@@ -1191,6 +1196,7 @@ int show_isis_interface_common_vty(struct vty *vty, const char *ifname,
 	if (isis != NULL) {
 		frr_each (isis_area_list, &isis->area_list, area) {
 			vty_out(vty, "Area %s:\n", area->area_tag);
+			vty_out(vty, "  Instance ID: %u, ITID: 0\n", area->iid);
 
 			if (detail == ISIS_UI_LEVEL_BRIEF)
 				vty_out(vty,
@@ -1377,6 +1383,8 @@ static void isis_neighbor_common_json(struct json_object *json, const char *id,
 		json_object_string_add(area_json, "area",
 				       area->area_tag ? area->area_tag
 						      : "null");
+		json_object_int_add(area_json, "iid", area->iid);
+		json_object_int_add(area_json, "itid", 0);
 		circuits_json = json_object_new_array();
 		json_object_object_add(area_json, "circuits", circuits_json);
 		frr_each (isis_circuit_list, &area->circuit_list, circuit)
@@ -1398,6 +1406,7 @@ static void isis_neighbor_common_vty(struct vty *vty, const char *id,
 
 	frr_each (isis_area_list, &isis->area_list, area) {
 		vty_out(vty, "Area %s:\n", area->area_tag);
+		vty_out(vty, " Instance ID: %u, ITID: 0\n", area->iid);
 
 		if (detail == ISIS_UI_LEVEL_BRIEF)
 			vty_out(vty,
@@ -2551,6 +2560,9 @@ static void common_isis_summary_json(struct json_object *json,
 		json_object_string_add(area_json, "area",
 				       area->area_tag ? area->area_tag
 						      : "null");
+		json_object_int_add(area_json, "iid", area->iid);
+		json_object_int_add(area_json, "itid", 0);
+		json_object_int_add(area_json, "mi-unmatched-pdus", area->mi_unmatched_pdus);
 
 		if (fabricd) {
 			uint8_t tier = fabricd_tier(area);
@@ -2652,6 +2664,8 @@ static void common_isis_summary_vty(struct vty *vty, struct isis *isis)
 	frr_each (isis_area_list, &isis->area_list, area) {
 		vty_out(vty, "Area %s:\n",
 			area->area_tag ? area->area_tag : "null");
+		vty_out(vty, "  Instance ID: %u, ITID: 0\n", area->iid);
+		vty_out(vty, "  MI unmatched PDUs: %" PRIu64 "\n", area->mi_unmatched_pdus);
 
 		if (fabricd) {
 			uint8_t tier = fabricd_tier(area);
@@ -2947,6 +2961,8 @@ static void show_isis_database_json(struct json_object *json, const char *sysid_
 		json_object_string_add(tag_area_json, "name",
 				       area->area_tag ? area->area_tag
 						      : "null");
+		json_object_int_add(tag_area_json, "iid", area->iid);
+		json_object_int_add(tag_area_json, "itid", 0);
 
 		arr_json = json_object_new_array();
 		json_object_object_add(area_json,"area",tag_area_json);
@@ -2976,6 +2992,7 @@ static void show_isis_database_vty(struct vty *vty, const char *sysid_str,
 	frr_each (isis_area_list, &isis->area_list, area) {
 		vty_out(vty, "Area %s:\n",
 			area->area_tag ? area->area_tag : "null");
+		vty_out(vty, " Instance ID: %u, ITID: 0\n", area->iid);
 
 		for (level = 0; level < ISIS_LEVELS; level++)
 			show_isis_database_lspdb_vty(vty, area, level,
@@ -4142,7 +4159,6 @@ void isis_init(void)
 	install_node(&router_node);
 
 	install_element(VIEW_NODE, &show_isis_summary_cmd);
-
 	install_element(VIEW_NODE, &show_isis_spf_ietf_cmd);
 
 	install_element(VIEW_NODE, &show_isis_interface_cmd);
