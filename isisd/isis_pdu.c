@@ -792,31 +792,6 @@ static void esn_accepted(struct isis_circuit *circuit, uint8_t pdu_type,
 	peer->psn[i] = tlvs->esn->psn;
 }
 
-static bool iid_tlv_matches_circuit(struct isis_circuit *circuit, const struct isis_tlvs *tlvs,
-				    enum isis_iid_pdu_type pdu_type)
-{
-	enum isis_iid_tlv_status status;
-	uint16_t iid, itid;
-
-	status = isis_tlvs_iid_status(tlvs, pdu_type, &iid, &itid);
-	if (circuit->area->iid == 0) {
-		/* Missing IID-TLV is the legacy standard instance. IID 0 is
-		 * permitted in P2P IIHs for Multi-Instance capability discovery.
-		 */
-		return (!circuit->recv_dst_known || !circuit->recv_dst_is_mi) &&
-		       (status == ISIS_IID_TLV_MISSING ||
-			(circuit->circ_type == CIRCUIT_T_P2P && pdu_type == ISIS_IID_PDU_IIH &&
-			 status == ISIS_IID_TLV_VALID && iid == 0));
-	}
-
-	if (!circuit->recv_dst_known)
-		return status == ISIS_IID_TLV_VALID && iid == circuit->area->iid && itid == 0;
-	if (!circuit->recv_dst_is_mi)
-		return circuit->circ_type == CIRCUIT_T_P2P && pdu_type == ISIS_IID_PDU_IIH &&
-		       status == ISIS_IID_TLV_MISSING;
-	return status == ISIS_IID_TLV_VALID && iid == circuit->area->iid && itid == 0;
-}
-
 static void note_p2p_iid_capability(struct isis_circuit *circuit, const struct isis_tlvs *tlvs)
 {
 	struct isis_interface *isis_if = isis_interface_lookup(circuit->interface);
@@ -971,7 +946,7 @@ static int process_hello(uint8_t pdu_type, struct isis_circuit *circuit,
 
 	const char *error_log;
 	int retval = ISIS_WARNING;
-	bool legacy_capability_probe;
+	enum isis_iid_tlv_match iid_match;
 
 	if (isis_unpack_tlvs(STREAM_READABLE(circuit->rcv_stream),
 			     circuit->rcv_stream, &iih.tlvs, &error_log)) {
@@ -984,16 +959,17 @@ static int process_hello(uint8_t pdu_type, struct isis_circuit *circuit,
 		goto out;
 	}
 
-	legacy_capability_probe = p2p_hello && circuit->area->iid && !circuit->recv_dst_is_mi &&
-				  !iih.tlvs->iid.present;
-	if (!iid_tlv_matches_circuit(circuit, iih.tlvs, ISIS_IID_PDU_IIH) &&
-	    !legacy_capability_probe) {
+	iid_match = isis_tlvs_iid_match(iih.tlvs, ISIS_IID_PDU_IIH, circuit->area->iid,
+					circuit->circ_type == CIRCUIT_T_P2P,
+					circuit->recv_dst_known, circuit->recv_dst_is_mi);
+	if (iid_match == ISIS_IID_TLV_MISMATCH) {
 		if (IS_DEBUG_ADJ_PACKETS)
 			zlog_debug("ISIS-Adj (%s): IID/ITID mismatch in %s on %s",
 				   circuit->area->area_tag, pdu_name, circuit->interface->name);
 		goto out;
 	}
-	if (circuit->area->iid && p2p_hello && !legacy_capability_probe && !iih.tlvs->threeway_adj) {
+	if (p2p_hello && circuit->area->iid && iid_match != ISIS_IID_TLV_LEGACY_P2P &&
+	    !iih.tlvs->threeway_adj) {
 		zlog_warn("ISIS-Adj (%s): Non-zero instance P2P IIH lacks three-way handshake TLV",
 			  circuit->area->area_tag);
 		goto out;
@@ -1044,7 +1020,7 @@ static int process_hello(uint8_t pdu_type, struct isis_circuit *circuit,
 	}
 
 	note_p2p_iid_capability(circuit, iih.tlvs);
-	if (legacy_capability_probe)
+	if (iid_match == ISIS_IID_TLV_LEGACY_P2P)
 		goto out;
 
 	if (!memcmp(iih.sys_id, circuit->isis->sysid, ISIS_SYS_ID_LEN)) {
@@ -1276,7 +1252,9 @@ static int process_lsp(uint8_t pdu_type, struct isis_circuit *circuit,
 		goto out;
 	}
 
-	if (!iid_tlv_matches_circuit(circuit, tlvs, ISIS_IID_PDU_LSP)) {
+	if (isis_tlvs_iid_match(tlvs, ISIS_IID_PDU_LSP, circuit->area->iid,
+				circuit->circ_type == CIRCUIT_T_P2P, circuit->recv_dst_known,
+				circuit->recv_dst_is_mi) != ISIS_IID_TLV_MATCH) {
 		if (IS_DEBUG_UPDATE_PACKETS)
 			zlog_debug("ISIS-Upd (%s): IID/ITID mismatch in LSP on %s",
 				   circuit->area->area_tag, circuit->interface->name);
@@ -1716,7 +1694,9 @@ static int process_snp(uint8_t pdu_type, struct isis_circuit *circuit,
 		goto out;
 	}
 
-	if (!iid_tlv_matches_circuit(circuit, tlvs, ISIS_IID_PDU_SNP)) {
+	if (isis_tlvs_iid_match(tlvs, ISIS_IID_PDU_SNP, circuit->area->iid,
+				circuit->circ_type == CIRCUIT_T_P2P, circuit->recv_dst_known,
+				circuit->recv_dst_is_mi) != ISIS_IID_TLV_MATCH) {
 		if (IS_DEBUG_SNP_PACKETS)
 			zlog_debug("ISIS-Snp (%s): IID/ITID mismatch in SNP on %s",
 				   circuit->area->area_tag, circuit->interface->name);

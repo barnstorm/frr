@@ -127,6 +127,58 @@ static void test_zero_iid_encoding(void)
 	stream_free(stream);
 }
 
+static void test_match_matrix(void)
+{
+	static const uint8_t standard_iih[] = { ISIS_TLV_PADDING, 0 };
+	static const uint8_t zero_iid_iih[] = { ISIS_TLV_IID, 2, 0, 0 };
+	static const uint8_t mi_itid_zero[] = { ISIS_TLV_IID, 4, 0, 42, 0, 0 };
+	static const uint8_t mi_other_itid[] = { ISIS_TLV_IID, 4, 0, 42, 0, 7 };
+	struct isis_tlvs *standard, *zero_iid, *mi_zero, *mi_other;
+
+	unpack_iid(standard_iih, sizeof(standard_iih), &standard);
+	unpack_iid(zero_iid_iih, sizeof(zero_iid_iih), &zero_iid);
+	unpack_iid(mi_itid_zero, sizeof(mi_itid_zero), &mi_zero);
+	unpack_iid(mi_other_itid, sizeof(mi_other_itid), &mi_other);
+
+	assert(isis_tlvs_iid_match(standard, ISIS_IID_PDU_IIH, 0, false, true, false) ==
+	       ISIS_IID_TLV_MATCH);
+	assert(isis_tlvs_iid_match(standard, ISIS_IID_PDU_IIH, 0, false, true, true) ==
+	       ISIS_IID_TLV_MISMATCH);
+	assert(isis_tlvs_iid_match(zero_iid, ISIS_IID_PDU_IIH, 0, true, true, false) ==
+	       ISIS_IID_TLV_MATCH);
+	assert(isis_tlvs_iid_match(zero_iid, ISIS_IID_PDU_IIH, 0, false, true, false) ==
+	       ISIS_IID_TLV_MISMATCH);
+	assert(isis_tlvs_iid_match(standard, ISIS_IID_PDU_IIH, 0, true, false, false) ==
+	       ISIS_IID_TLV_MATCH);
+
+	assert(isis_tlvs_iid_match(mi_zero, ISIS_IID_PDU_IIH, 42, false, true, true) ==
+	       ISIS_IID_TLV_MATCH);
+	assert(isis_tlvs_iid_match(mi_zero, ISIS_IID_PDU_LSP, 42, false, true, true) ==
+	       ISIS_IID_TLV_MATCH);
+	assert(isis_tlvs_iid_match(mi_zero, ISIS_IID_PDU_SNP, 42, false, true, false) ==
+	       ISIS_IID_TLV_MISMATCH);
+	assert(isis_tlvs_iid_match(mi_zero, ISIS_IID_PDU_LSP, 43, false, true, true) ==
+	       ISIS_IID_TLV_MISMATCH);
+	assert(isis_tlvs_iid_match(mi_other, ISIS_IID_PDU_LSP, 42, false, true, true) ==
+	       ISIS_IID_TLV_MISMATCH);
+	assert(isis_tlvs_iid_match(mi_zero, ISIS_IID_PDU_LSP, 42, true, false, false) ==
+	       ISIS_IID_TLV_MATCH);
+
+	assert(isis_tlvs_iid_match(standard, ISIS_IID_PDU_IIH, 42, true, true, false) ==
+	       ISIS_IID_TLV_LEGACY_P2P);
+	assert(isis_tlvs_iid_match(standard, ISIS_IID_PDU_IIH, 42, true, false, false) ==
+	       ISIS_IID_TLV_LEGACY_P2P);
+	assert(isis_tlvs_iid_match(standard, ISIS_IID_PDU_IIH, 42, true, true, true) ==
+	       ISIS_IID_TLV_MISMATCH);
+	assert(isis_tlvs_iid_match(standard, ISIS_IID_PDU_LSP, 42, true, true, false) ==
+	       ISIS_IID_TLV_MISMATCH);
+
+	isis_free_tlvs(mi_other);
+	isis_free_tlvs(mi_zero);
+	isis_free_tlvs(zero_iid);
+	isis_free_tlvs(standard);
+}
+
 static void test_fragment_replication(void)
 {
 	static const uint8_t snp[] = {
@@ -230,6 +282,7 @@ int main(int argc, char **argv)
 	test_decode_rules();
 	test_encode_rules();
 	test_zero_iid_encoding();
+	test_match_matrix();
 	test_fragment_replication();
 	isis_tlvs_terminate();
 	puts("OK");

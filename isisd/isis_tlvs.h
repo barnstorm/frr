@@ -848,12 +848,22 @@ enum isis_iid_tlv_status {
 	ISIS_IID_TLV_INVALID,
 };
 
+enum isis_iid_tlv_match {
+	ISIS_IID_TLV_MISMATCH,
+	ISIS_IID_TLV_MATCH,
+	ISIS_IID_TLV_LEGACY_P2P,
+};
+
 bool isis_tlvs_add_iid(struct isis_tlvs *tlvs, uint16_t iid, const uint16_t *itids,
 		       size_t itid_count);
 enum isis_iid_tlv_status isis_tlvs_iid_status(const struct isis_tlvs *tlvs,
 					      enum isis_iid_pdu_type pdu_type, uint16_t *iid,
 					      uint16_t *itid);
 bool isis_tlvs_iid_supports_itid(const struct isis_tlvs *tlvs, uint16_t itid);
+enum isis_iid_tlv_match isis_tlvs_iid_match(const struct isis_tlvs *tlvs,
+					    enum isis_iid_pdu_type pdu_type, uint16_t local_iid,
+					    bool p2p, bool destination_known,
+					    bool destination_is_mi);
 
 #define ISIS_EXTENDED_IP_REACH_DOWN   0x80
 #define ISIS_EXTENDED_IP_REACH_SUBTLV 0x40

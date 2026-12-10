@@ -7871,6 +7871,37 @@ bool isis_tlvs_iid_supports_itid(const struct isis_tlvs *tlvs, uint16_t itid)
 	return iid_has_itid(&tlvs->iid, itid);
 }
 
+enum isis_iid_tlv_match isis_tlvs_iid_match(const struct isis_tlvs *tlvs,
+					    enum isis_iid_pdu_type pdu_type, uint16_t local_iid,
+					    bool p2p, bool destination_known,
+					    bool destination_is_mi)
+{
+	enum isis_iid_tlv_status status;
+	uint16_t iid, itid;
+
+	status = isis_tlvs_iid_status(tlvs, pdu_type, &iid, &itid);
+	if (!local_iid) {
+		if (destination_known && destination_is_mi)
+			return ISIS_IID_TLV_MISMATCH;
+		if (status == ISIS_IID_TLV_MISSING)
+			return ISIS_IID_TLV_MATCH;
+		if (p2p && pdu_type == ISIS_IID_PDU_IIH && status == ISIS_IID_TLV_VALID && !iid)
+			return ISIS_IID_TLV_MATCH;
+		return ISIS_IID_TLV_MISMATCH;
+	}
+
+	if (status == ISIS_IID_TLV_MISSING && p2p && pdu_type == ISIS_IID_PDU_IIH &&
+	    (!destination_known || !destination_is_mi))
+		return ISIS_IID_TLV_LEGACY_P2P;
+
+	if (destination_known && !destination_is_mi)
+		return ISIS_IID_TLV_MISMATCH;
+	if (status == ISIS_IID_TLV_VALID && iid == local_iid && !itid)
+		return ISIS_IID_TLV_MATCH;
+
+	return ISIS_IID_TLV_MISMATCH;
+}
+
 /*
  * Replace the authentication of tlvs with passwd's. Returns false when passwd
  * names a key chain that has no key to sign with, in which case tlvs is left
