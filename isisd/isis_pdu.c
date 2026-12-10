@@ -57,6 +57,9 @@ static int ack_lsp(struct isis_lsp_hdr *hdr, struct isis_circuit *circuit,
 	uint8_t pdu_type =
 		(level == IS_LEVEL_1) ? L1_PARTIAL_SEQ_NUM : L2_PARTIAL_SEQ_NUM;
 
+	if (isis_circuit_suppressed_by_legacy_peer(circuit))
+		return ISIS_OK;
+
 	isis_circuit_stream(circuit, &circuit->snd_stream);
 
 	fill_fixed_hdr(pdu_type, circuit->snd_stream);
@@ -2207,6 +2210,8 @@ int send_hello(struct isis_circuit *circuit, int level)
 
 	if (circuit->is_passive)
 		return ISIS_OK;
+	if (isis_circuit_suppressed_by_legacy_peer(circuit))
+		return ISIS_OK;
 
 	if (circuit->interface->mtu == 0) {
 		zlog_warn("circuit has zero MTU");
@@ -2475,6 +2480,8 @@ static uint16_t get_max_lsp_count(uint16_t size)
 
 int send_csnp(struct isis_circuit *circuit, int level)
 {
+	if (isis_circuit_suppressed_by_legacy_peer(circuit))
+		return ISIS_OK;
 	if (lspdb_count(&circuit->area->lspdb[level - 1]) == 0)
 		return ISIS_OK;
 
@@ -2663,6 +2670,8 @@ void send_l2_csnp(struct event *event)
  */
 static int send_psnp(int level, struct isis_circuit *circuit)
 {
+	if (isis_circuit_suppressed_by_legacy_peer(circuit))
+		return ISIS_OK;
 	if (circuit->circ_type == CIRCUIT_T_BROADCAST
 	    && circuit->u.bc.is_dr[level - 1])
 		return ISIS_OK;
@@ -2833,6 +2842,8 @@ void send_lsp(struct isis_circuit *circuit, struct isis_lsp *lsp,
 	int clear_srm = 1;
 	int retval = ISIS_OK;
 
+	if (isis_circuit_suppressed_by_legacy_peer(circuit))
+		goto out;
 	if (circuit->state != C_STATE_UP || circuit->is_passive == 1)
 		goto out;
 
