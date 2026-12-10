@@ -11,7 +11,6 @@
 #if ISIS_METHOD == ISIS_METHOD_PFPACKET
 #include <net/ethernet.h> /* the L2 protocols */
 #include "linux/if_packet.h"
-
 #include <linux/filter.h>
 
 #include "log.h"
@@ -32,33 +31,38 @@
 
 #include "privs.h"
 
-/* tcpdump -i eth0 'isis' -dd */
-static const struct sock_filter isisfilter[] = {
-	/* NB: we're in SOCK_DGRAM, so src/dst mac + length are stripped
-	 * off! */
-	/* The following BPF filter accepts IS-IS over LLC and IS-IS over
-	 * ethertype 0x00fe.
-	 * BPF assembly:
-	 * l0: ldh [0]
-	 * l1: jeq #0xfefe, l2, l4
-	 * l2: ldb [3]
-	 * l3: jmp l7
-	 * l4: ldh proto
-	 * l5: jeq #0x00fe, l6, l9
-	 * l6: ldb [0]
-	 * l7: jeq #0x83, l8, l9
-	 * l8: ret #0x40000
-	 * l9: ret #0 */
-	{0x28, 0, 0, 0000000000}, {0x15, 0, 2, 0x0000fefe},
-	{0x30, 0, 0, 0x00000003}, {0x05, 0, 0, 0x00000003},
-	{0x28, 0, 0, 0xfffff000}, {0x15, 0, 3, 0x000000fe},
-	{0x30, 0, 0, 0000000000}, {0x15, 0, 1, 0x00000083},
-	{0x06, 0, 0, 0x00040000}, {0x06, 0, 0, 0000000000},
+static const struct sock_filter isis_raw_filter[] = {
+	{ 0x28, 0, 0, 12 },	      /* ldh ether type/length */
+	{ 0x15, 8, 0, 0x8870 },	      /* extended LLC */
+	{ 0x15, 13, 0, 0x00fe },      /* no-LLC P2P, or length 254 */
+	{ 0x25, 21, 0, MAX_LLC_LEN }, /* non-IS-IS Ethernet type */
+	{ 0x28, 0, 0, 14 },	      /* LLC DSAP/SSAP */
+	{ 0x15, 0, 19, 0xfefe },      /* reject */
+	{ 0x30, 0, 0, 16 },	      /* LLC control */
+	{ 0x15, 0, 17, 0x03 },	      /* reject */
+	{ 0x06, 0, 0, 0xffff },	      /* accept */
+	{ 0x06, 0, 0, 0 },	      /* reject */
+	{ 0x28, 0, 0, 14 },	      /* extended LLC DSAP/SSAP */
+	{ 0x15, 0, 13, 0xfefe },
+	{ 0x30, 0, 0, 16 },
+	{ 0x15, 0, 11, 0x03 },
+	{ 0x06, 0, 0, 0xffff },
+	{ 0x06, 0, 0, 0 },
+	{ 0x30, 0, 0, 14 }, /* true P2P PDU begins with IS-IS NID */
+	{ 0x15, 1, 2, ISO10589_ISIS },
+	{ 0x06, 0, 0, 0 }, /* not P2P: try LLC length 254 */
+	{ 0x06, 0, 0, 0xffff },
+	{ 0x28, 0, 0, 14 },
+	{ 0x15, 0, 3, 0xfefe },
+	{ 0x30, 0, 0, 16 },
+	{ 0x15, 0, 1, 0x03 },
+	{ 0x06, 0, 0, 0xffff },
+	{ 0x06, 0, 0, 0 },
 };
 
-static const struct sock_fprog bpf = {
-	.len = array_size(isisfilter),
-	.filter = (struct sock_filter *)isisfilter,
+static const struct sock_fprog isis_raw_bpf = {
+	.len = array_size(isis_raw_filter),
+	.filter = (struct sock_filter *)isis_raw_filter,
 };
 
 /*
@@ -70,6 +74,8 @@ static const uint8_t ALL_L1_ISS[6] = {0x01, 0x80, 0xC2, 0x00, 0x00, 0x14};
 static const uint8_t ALL_L2_ISS[6] = {0x01, 0x80, 0xC2, 0x00, 0x00, 0x15};
 static const uint8_t ALL_ISS[6] = {0x09, 0x00, 0x2B, 0x00, 0x00, 0x05};
 static const uint8_t ALL_ESS[6] = {0x09, 0x00, 0x2B, 0x00, 0x00, 0x04};
+static const uint8_t ALL_L1_MI_ISS[6] = { 0x01, 0x00, 0x5E, 0x90, 0x00, 0x02 };
+static const uint8_t ALL_L2_MI_ISS[6] = { 0x01, 0x00, 0x5E, 0x90, 0x00, 0x03 };
 
 static uint8_t discard_buff[8192];
 
@@ -92,6 +98,10 @@ static int isis_multicast_join(int fd, int registerto, int if_num)
 			memcpy(&mreq.mr_address, ALL_L2_ISS, ETH_ALEN);
 		else if (registerto == 3)
 			memcpy(&mreq.mr_address, ALL_ISS, ETH_ALEN);
+		else if (registerto == 4)
+			memcpy(&mreq.mr_address, ALL_L1_MI_ISS, ETH_ALEN);
+		else if (registerto == 5)
+			memcpy(&mreq.mr_address, ALL_L2_MI_ISS, ETH_ALEN);
 		else
 			memcpy(&mreq.mr_address, ALL_ESS, ETH_ALEN);
 
@@ -120,18 +130,33 @@ static int isis_multicast_join(int fd, int registerto, int if_num)
 static int open_packet_socket(struct isis_circuit *circuit)
 {
 	struct sockaddr_ll s_addr;
-	int fd, retval = ISIS_OK;
+	int fd, tx_fd, retval = ISIS_OK;
 	struct vrf *vrf = NULL;
 
 	vrf = circuit->interface->vrf;
 
-	fd = vrf_socket(PF_PACKET, SOCK_DGRAM, htons(ETH_P_ALL), vrf->vrf_id,
-			vrf->name);
-
-	if (fd < 0) {
-		zlog_warn("%s: socket() failed %s", __func__,
-			  safe_strerror(errno));
-		return ISIS_WARNING;
+	if (if_is_broadcast(circuit->interface)) {
+		/* Keep transmission on SOCK_DGRAM, but protocol 0 prevents this
+		 * socket from queuing unrelated received frames. */
+		tx_fd = vrf_socket(PF_PACKET, SOCK_DGRAM, 0, vrf->vrf_id, vrf->name);
+		if (tx_fd < 0) {
+			zlog_warn("%s: transmit socket() failed %s", __func__,
+				  safe_strerror(errno));
+			return ISIS_WARNING;
+		}
+		fd = vrf_socket(PF_PACKET, SOCK_RAW, htons(ETH_P_ALL), vrf->vrf_id, vrf->name);
+		if (fd < 0) {
+			zlog_warn("%s: raw socket() failed %s", __func__, safe_strerror(errno));
+			close(tx_fd);
+			return ISIS_WARNING;
+		}
+	} else {
+		tx_fd = 0;
+		fd = vrf_socket(PF_PACKET, SOCK_DGRAM, htons(ETH_P_ALL), vrf->vrf_id, vrf->name);
+		if (fd < 0) {
+			zlog_warn("%s: socket() failed %s", __func__, safe_strerror(errno));
+			return ISIS_WARNING;
+		}
 	}
 
 	int val = 1;
@@ -141,7 +166,8 @@ static int open_packet_socket(struct isis_circuit *circuit)
 			  safe_strerror(errno));
 	}
 
-	if (setsockopt(fd, SOL_SOCKET, SO_ATTACH_FILTER, &bpf, sizeof(bpf))) {
+	if (tx_fd &&
+	    setsockopt(fd, SOL_SOCKET, SO_ATTACH_FILTER, &isis_raw_bpf, sizeof(isis_raw_bpf))) {
 		zlog_warn("%s: SO_ATTACH_FILTER failed: %s", __func__,
 			  safe_strerror(errno));
 	}
@@ -159,10 +185,13 @@ static int open_packet_socket(struct isis_circuit *circuit)
 		zlog_warn("%s: bind() failed: %s", __func__,
 			  safe_strerror(errno));
 		close(fd);
+		if (tx_fd)
+			close(tx_fd);
 		return ISIS_WARNING;
 	}
 
 	circuit->fd = fd;
+	circuit->tx_fd = tx_fd;
 
 	if (if_is_broadcast(circuit->interface)) {
 		/*
@@ -171,18 +200,38 @@ static int open_packet_socket(struct isis_circuit *circuit)
 		 * 8.4.2 - Broadcast subnetwork IIH PDUs
 		 * FIXME: is there a case only one will fail??
 		 */
-		/* joining ALL_L1_ISS */
-		retval |= isis_multicast_join(circuit->fd, 1,
-					      circuit->interface->ifindex);
-		/* joining ALL_L2_ISS */
-		retval |= isis_multicast_join(circuit->fd, 2,
-					      circuit->interface->ifindex);
-		/* joining ALL_ISS (used in RFC 5309 p2p-over-lan as well) */
-		retval |= isis_multicast_join(circuit->fd, 3,
-					      circuit->interface->ifindex);
+		if (circuit->area->iid) {
+			retval |= isis_multicast_join(circuit->fd, 4, circuit->interface->ifindex);
+			retval |= isis_multicast_join(circuit->fd, 5, circuit->interface->ifindex);
+			/* P2P-over-LAN must observe legacy IIHs for capability
+			 * detection, including on an MI-only interface. */
+			if (circuit->circ_type == CIRCUIT_T_P2P) {
+				retval |= isis_multicast_join(circuit->fd, 1,
+							      circuit->interface->ifindex);
+				retval |= isis_multicast_join(circuit->fd, 2,
+							      circuit->interface->ifindex);
+				retval |= isis_multicast_join(circuit->fd, 3,
+							      circuit->interface->ifindex);
+			}
+		} else {
+			/* joining ALL_L1_ISS */
+			retval |= isis_multicast_join(circuit->fd, 1, circuit->interface->ifindex);
+			/* joining ALL_L2_ISS */
+			retval |= isis_multicast_join(circuit->fd, 2, circuit->interface->ifindex);
+			/* RFC 5309 P2P-over-LAN uses ALL_ISS. */
+			retval |= isis_multicast_join(circuit->fd, 3, circuit->interface->ifindex);
+		}
 	} else {
 		retval = isis_multicast_join(circuit->fd, 0,
 					     circuit->interface->ifindex);
+	}
+
+	if (retval != ISIS_OK) {
+		if (circuit->tx_fd)
+			close(circuit->tx_fd);
+		circuit->tx_fd = 0;
+		close(circuit->fd);
+		circuit->fd = 0;
 	}
 
 	return retval;
@@ -234,15 +283,17 @@ int isis_recv_pdu_bcast(struct isis_circuit *circuit, uint8_t *ssnpa)
 {
 	int bytesread, addr_len;
 	struct sockaddr_ll s_addr;
+	struct ether_header *eth;
 	uint8_t llc[LLC_LEN];
 
 	addr_len = sizeof(s_addr);
 
 	memset(&s_addr, 0, sizeof(s_addr));
 
-	bytesread =
-		recvfrom(circuit->fd, (void *)&llc, LLC_LEN, MSG_PEEK,
-			 (struct sockaddr *)&s_addr, (socklen_t *)&addr_len);
+	uint8_t first[ETHER_HDR_LEN + LLC_LEN];
+
+	bytesread = recvfrom(circuit->fd, first, sizeof(first), MSG_PEEK,
+			     (struct sockaddr *)&s_addr, (socklen_t *)&addr_len);
 
 	if ((bytesread < 0)
 	    || (s_addr.sll_ifindex != (int)circuit->interface->ifindex)) {
@@ -270,11 +321,20 @@ int isis_recv_pdu_bcast(struct isis_circuit *circuit, uint8_t *ssnpa)
 
 		return ISIS_WARNING;
 	}
+	eth = (struct ether_header *)first;
+	uint16_t ether_type = ntohs(eth->ether_type);
+	size_t l2_offset = ETHER_HDR_LEN;
+	bool has_llc = ether_type <= MAX_LLC_LEN || ether_type == ETHERTYPE_EXT_LLC;
+
+	if (has_llc) {
+		memcpy(llc, first + ETHER_HDR_LEN, LLC_LEN);
+		l2_offset += LLC_LEN;
+	}
+
 	/*
-	 * Filtering by llc field, discard packets sent by this host (other
-	 * circuit)
+	 * Filtering by LLC, protocol, and packets sent by this host.
 	 */
-	if (!llc_check(llc) || s_addr.sll_pkttype == PACKET_OUTGOING) {
+	if (!has_llc || !llc_check(llc) || s_addr.sll_pkttype == PACKET_OUTGOING) {
 		/*  Read the packet into discard buff */
 		bytesread = recvfrom(circuit->fd, discard_buff,
 				     sizeof(discard_buff), MSG_DONTWAIT,
@@ -285,12 +345,12 @@ int isis_recv_pdu_bcast(struct isis_circuit *circuit, uint8_t *ssnpa)
 		return ISIS_WARNING;
 	}
 
-	/* Ensure that we have enough space for a pdu padded to fill the mtu */
+	/* Ensure that we have enough space for a padded PDU plus L2. */
 	unsigned int max_size =
 		circuit->interface->mtu > circuit->interface->mtu6
 			? circuit->interface->mtu
 			: circuit->interface->mtu6;
-	uint8_t temp_buff[max_size];
+	uint8_t temp_buff[max_size + ETHER_HDR_LEN + LLC_LEN];
 
 	union {
 		struct cmsghdr cmsg;
@@ -303,7 +363,7 @@ int isis_recv_pdu_bcast(struct isis_circuit *circuit, uint8_t *ssnpa)
 	memset(&msg, 0x00, sizeof(msg));
 
 	iov.iov_base = temp_buff;
-	iov.iov_len = max_size;
+	iov.iov_len = sizeof(temp_buff);
 
 	msg.msg_iov = &iov;
 	msg.msg_iovlen = 1;
@@ -315,7 +375,7 @@ int isis_recv_pdu_bcast(struct isis_circuit *circuit, uint8_t *ssnpa)
 	msg.msg_controllen = sizeof(cmsg_buf);
 
 	bytesread = recvmsg(circuit->fd, &msg, MSG_DONTWAIT);
-	if (bytesread < LLC_LEN) {
+	if (bytesread < ETHER_HDR_LEN + LLC_LEN) {
 		if (bytesread < 0)
 			zlog_warn("%s: recvfrom() failed", __func__);
 		else
@@ -341,35 +401,30 @@ int isis_recv_pdu_bcast(struct isis_circuit *circuit, uint8_t *ssnpa)
 
 	if (vlan_packet)
 		return ISIS_WARNING;
-	/* then we lose the LLC */
-	stream_write(circuit->rcv_stream, temp_buff + LLC_LEN,
-		     bytesread - LLC_LEN);
-	memcpy(ssnpa, &s_addr.sll_addr, s_addr.sll_halen);
+	eth = (struct ether_header *)temp_buff;
+	circuit->recv_dst_known = true;
+	circuit->recv_dst_is_mi = !memcmp(eth->ether_dhost, ALL_L1_MI_ISS, ETH_ALEN) ||
+				  !memcmp(eth->ether_dhost, ALL_L2_MI_ISS, ETH_ALEN);
+	stream_write(circuit->rcv_stream, temp_buff + l2_offset, bytesread - l2_offset);
+	memcpy(ssnpa, eth->ether_shost, ETH_ALEN);
 
 	return ISIS_OK;
 }
 
 int isis_recv_pdu_p2p(struct isis_circuit *circuit, uint8_t *ssnpa)
 {
-	int bytesread, addr_len;
+	int addr_len;
 	struct sockaddr_ll s_addr;
 
 	memset(&s_addr, 0, sizeof(s_addr));
 	addr_len = sizeof(s_addr);
 
-	/* we can read directly to the stream */
-	(void)stream_recvfrom(
-		circuit->rcv_stream, circuit->fd, circuit->interface->mtu, 0,
-		(struct sockaddr *)&s_addr, (socklen_t *)&addr_len);
-
+	/* True point-to-point links may have non-Ethernet L2 headers. They use
+	 * the original SOCK_DGRAM receive path; destination-MAC separation is
+	 * not applicable there. */
+	(void)stream_recvfrom(circuit->rcv_stream, circuit->fd, circuit->interface->mtu, 0,
+			      (struct sockaddr *)&s_addr, (socklen_t *)&addr_len);
 	if (s_addr.sll_pkttype == PACKET_OUTGOING) {
-		/*  Read the packet into discard buff */
-		bytesread = recvfrom(circuit->fd, discard_buff,
-				     sizeof(discard_buff), MSG_DONTWAIT,
-				     (struct sockaddr *)&s_addr,
-				     (socklen_t *)&addr_len);
-		if (bytesread < 0)
-			zlog_warn("%s: recvfrom() failed", __func__);
 		return ISIS_WARNING;
 	}
 
@@ -382,7 +437,9 @@ int isis_recv_pdu_p2p(struct isis_circuit *circuit, uint8_t *ssnpa)
 		return ISIS_WARNING;
 	}
 
-	memcpy(ssnpa, &s_addr.sll_addr, s_addr.sll_halen);
+	circuit->recv_dst_known = false;
+	circuit->recv_dst_is_mi = false;
+	memcpy(ssnpa, s_addr.sll_addr, MIN((size_t)s_addr.sll_halen, ETH_ALEN));
 
 	return ISIS_OK;
 }
@@ -406,13 +463,14 @@ int isis_send_pdu_bcast(struct isis_circuit *circuit, int level)
 	sa.sll_protocol = htons(isis_ethertype(frame_size));
 	sa.sll_ifindex = circuit->interface->ifindex;
 	sa.sll_halen = ETH_ALEN;
-	/* RFC5309 section 4.1 recommends ALL_ISS */
-	if (circuit->circ_type == CIRCUIT_T_P2P)
+	if (circuit->area->iid) {
+		if (isis_circuit_suppressed_by_legacy_peer(circuit))
+			return ISIS_OK;
+		memcpy(&sa.sll_addr, level == 1 ? ALL_L1_MI_ISS : ALL_L2_MI_ISS, ETH_ALEN);
+	} else if (circuit->circ_type == CIRCUIT_T_P2P)
 		memcpy(&sa.sll_addr, ALL_ISS, ETH_ALEN);
-	else if (level == 1)
-		memcpy(&sa.sll_addr, ALL_L1_ISS, ETH_ALEN);
 	else
-		memcpy(&sa.sll_addr, ALL_L2_ISS, ETH_ALEN);
+		memcpy(&sa.sll_addr, level == 1 ? ALL_L1_ISS : ALL_L2_ISS, ETH_ALEN);
 
 	/* on a broadcast circuit */
 	/* first we put the LLC in */
@@ -430,7 +488,8 @@ int isis_send_pdu_bcast(struct isis_circuit *circuit, int level)
 	iov[1].iov_base = circuit->snd_stream->data;
 	iov[1].iov_len = stream_get_endp(circuit->snd_stream);
 
-	if (sendmsg(circuit->fd, &msg, 0) < 0) {
+	int tx_fd = circuit->tx_fd ? circuit->tx_fd : circuit->fd;
+	if (sendmsg(tx_fd, &msg, 0) < 0) {
 		zlog_warn("IS-IS pfpacket: could not transmit packet on %s: %s",
 			  circuit->interface->name, safe_strerror(errno));
 		if (ERRNO_IO_RETRY(errno))
@@ -450,16 +509,18 @@ int isis_send_pdu_p2p(struct isis_circuit *circuit, int level)
 	sa.sll_family = AF_PACKET;
 	sa.sll_ifindex = circuit->interface->ifindex;
 	sa.sll_halen = ETH_ALEN;
-	if (level == 1)
-		memcpy(&sa.sll_addr, ALL_L1_ISS, ETH_ALEN);
+	if (isis_circuit_suppressed_by_legacy_peer(circuit))
+		return ISIS_OK;
+	if (circuit->area->iid)
+		memcpy(&sa.sll_addr, level == 1 ? ALL_L1_MI_ISS : ALL_L2_MI_ISS, ETH_ALEN);
 	else
-		memcpy(&sa.sll_addr, ALL_L2_ISS, ETH_ALEN);
+		memcpy(&sa.sll_addr, level == 1 ? ALL_L1_ISS : ALL_L2_ISS, ETH_ALEN);
 
 
 	/* lets try correcting the protocol */
 	sa.sll_protocol = htons(0x00FE);
-	rv = sendto(circuit->fd, circuit->snd_stream->data,
-		    stream_get_endp(circuit->snd_stream), 0,
+	int tx_fd = circuit->tx_fd ? circuit->tx_fd : circuit->fd;
+	rv = sendto(tx_fd, circuit->snd_stream->data, stream_get_endp(circuit->snd_stream), 0,
 		    (struct sockaddr *)&sa, sizeof(struct sockaddr_ll));
 	if (rv < 0) {
 		zlog_warn("IS-IS pfpacket: could not transmit packet on %s: %s",

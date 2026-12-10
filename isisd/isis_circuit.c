@@ -303,6 +303,29 @@ struct isis_interface *isis_interface_lookup(const struct interface *ifp)
 	return (struct isis_interface *)ifp->info;
 }
 
+bool isis_interface_has_nonzero_iid(const struct interface *ifp)
+{
+	struct isis_interface *isis_if = isis_interface_lookup(ifp);
+	struct isis_circuit *circuit;
+
+	if (!isis_if)
+		return false;
+
+	frr_each (isis_interface_circuit_list, &isis_if->circuits, circuit)
+		if (circuit->area && circuit->area->iid)
+			return true;
+
+	return false;
+}
+
+bool isis_circuit_suppressed_by_legacy_peer(const struct isis_circuit *circuit)
+{
+	struct isis_interface *isis_if = isis_interface_lookup(circuit->interface);
+
+	return circuit->area->iid && circuit->circ_type == CIRCUIT_T_P2P && isis_if &&
+	       isis_if->legacy_p2p_peer;
+}
+
 DEFINE_HOOK(isis_circuit_add_addr_hook, (struct isis_circuit *circuit),
 	    (circuit));
 
@@ -975,6 +998,10 @@ void isis_circuit_down(struct isis_circuit *circuit)
 	circuit->upadjcount[1] = 0;
 
 	/* close the socket */
+	if (circuit->tx_fd) {
+		close(circuit->tx_fd);
+		circuit->tx_fd = 0;
+	}
 	if (circuit->fd) {
 		close(circuit->fd);
 		circuit->fd = 0;
@@ -1772,6 +1799,8 @@ static int isis_ifp_down(struct interface *ifp)
 
 			SET_FLAG(circuit->flags, ISIS_CIRCUIT_FLAPPED_AFTER_SPF);
 		}
+	if (isis_if)
+		isis_if->legacy_p2p_peer = false;
 
 	return 0;
 }

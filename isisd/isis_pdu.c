@@ -66,6 +66,12 @@ static int ack_lsp(struct isis_lsp_hdr *hdr, struct isis_circuit *circuit,
 	stream_putw(circuit->snd_stream, 0); /* PDU length  */
 	stream_put(circuit->snd_stream, circuit->isis->sysid, ISIS_SYS_ID_LEN);
 	stream_putc(circuit->snd_stream, circuit->idx);
+	if (circuit->area->iid) {
+		stream_putc(circuit->snd_stream, ISIS_TLV_IID);
+		stream_putc(circuit->snd_stream, 4);
+		stream_putw(circuit->snd_stream, circuit->area->iid);
+		stream_putw(circuit->snd_stream, 0);
+	}
 	stream_putc(circuit->snd_stream, 9);  /* code */
 	stream_putc(circuit->snd_stream, 16); /* len */
 
@@ -783,6 +789,54 @@ static void esn_accepted(struct isis_circuit *circuit, uint8_t pdu_type,
 	peer->psn[i] = tlvs->esn->psn;
 }
 
+static bool iid_tlv_matches_circuit(struct isis_circuit *circuit, const struct isis_tlvs *tlvs,
+				    enum isis_iid_pdu_type pdu_type)
+{
+	enum isis_iid_tlv_status status;
+	uint16_t iid, itid;
+
+	status = isis_tlvs_iid_status(tlvs, pdu_type, &iid, &itid);
+	if (circuit->area->iid == 0) {
+		/* Missing IID-TLV is the legacy standard instance. IID 0 is
+		 * permitted in P2P IIHs for Multi-Instance capability discovery.
+		 */
+		return (!circuit->recv_dst_known || !circuit->recv_dst_is_mi) &&
+		       (status == ISIS_IID_TLV_MISSING ||
+			(circuit->circ_type == CIRCUIT_T_P2P && pdu_type == ISIS_IID_PDU_IIH &&
+			 status == ISIS_IID_TLV_VALID && iid == 0));
+	}
+
+	if (!circuit->recv_dst_known)
+		return status == ISIS_IID_TLV_VALID && iid == circuit->area->iid && itid == 0;
+	if (!circuit->recv_dst_is_mi)
+		return circuit->circ_type == CIRCUIT_T_P2P && pdu_type == ISIS_IID_PDU_IIH &&
+		       status == ISIS_IID_TLV_MISSING;
+	return status == ISIS_IID_TLV_VALID && iid == circuit->area->iid && itid == 0;
+}
+
+static void note_p2p_iid_capability(struct isis_circuit *circuit, const struct isis_tlvs *tlvs)
+{
+	struct isis_interface *isis_if = isis_interface_lookup(circuit->interface);
+
+	if (!isis_if || circuit->circ_type != CIRCUIT_T_P2P)
+		return;
+
+	isis_if->legacy_p2p_peer = !tlvs->iid.present;
+}
+
+static bool add_iid_tlv(struct isis_circuit *circuit, struct isis_tlvs *tlvs, bool iih)
+{
+	const uint16_t itid_zero[] = { 0 };
+
+	if (circuit->area->iid)
+		return isis_tlvs_add_iid(tlvs, circuit->area->iid, itid_zero, 1);
+	if (iih && circuit->circ_type == CIRCUIT_T_P2P &&
+	    isis_interface_has_nonzero_iid(circuit->interface))
+		return isis_tlvs_add_iid(tlvs, 0, NULL, 0);
+
+	return true;
+}
+
 static int process_hello(uint8_t pdu_type, struct isis_circuit *circuit,
 			 uint8_t *ssnpa)
 {
@@ -914,6 +968,7 @@ static int process_hello(uint8_t pdu_type, struct isis_circuit *circuit,
 
 	const char *error_log;
 	int retval = ISIS_WARNING;
+	bool legacy_capability_probe;
 
 	if (isis_unpack_tlvs(STREAM_READABLE(circuit->rcv_stream),
 			     circuit->rcv_stream, &iih.tlvs, &error_log)) {
@@ -923,6 +978,21 @@ static int process_hello(uint8_t pdu_type, struct isis_circuit *circuit,
 		isis_notif_reject_adjacency(circuit, "Failed to unpack TLVs",
 					    raw_pdu, sizeof(raw_pdu));
 #endif /* ifndef FABRICD */
+		goto out;
+	}
+
+	legacy_capability_probe = p2p_hello && circuit->area->iid && !circuit->recv_dst_is_mi &&
+				  !iih.tlvs->iid.present;
+	if (!iid_tlv_matches_circuit(circuit, iih.tlvs, ISIS_IID_PDU_IIH) &&
+	    !legacy_capability_probe) {
+		if (IS_DEBUG_ADJ_PACKETS)
+			zlog_debug("ISIS-Adj (%s): IID/ITID mismatch in %s on %s",
+				   circuit->area->area_tag, pdu_name, circuit->interface->name);
+		goto out;
+	}
+	if (circuit->area->iid && p2p_hello && !legacy_capability_probe && !iih.tlvs->threeway_adj) {
+		zlog_warn("ISIS-Adj (%s): Non-zero instance P2P IIH lacks three-way handshake TLV",
+			  circuit->area->area_tag);
 		goto out;
 	}
 
@@ -969,6 +1039,10 @@ static int process_hello(uint8_t pdu_type, struct isis_circuit *circuit,
 #endif /* ifndef FABRICD */
 		goto out;
 	}
+
+	note_p2p_iid_capability(circuit, iih.tlvs);
+	if (legacy_capability_probe)
+		goto out;
 
 	if (!memcmp(iih.sys_id, circuit->isis->sysid, ISIS_SYS_ID_LEN)) {
 		zlog_warn(
@@ -1196,6 +1270,13 @@ static int process_lsp(uint8_t pdu_type, struct isis_circuit *circuit,
 		isis_notif_lsp_error(circuit, hdr.lsp_id, raw_pdu,
 				     sizeof(raw_pdu), 0, 0);
 #endif /* ifndef FABRICD */
+		goto out;
+	}
+
+	if (!iid_tlv_matches_circuit(circuit, tlvs, ISIS_IID_PDU_LSP)) {
+		if (IS_DEBUG_UPDATE_PACKETS)
+			zlog_debug("ISIS-Upd (%s): IID/ITID mismatch in LSP on %s",
+				   circuit->area->area_tag, circuit->interface->name);
 		goto out;
 	}
 
@@ -1629,6 +1710,13 @@ static int process_snp(uint8_t pdu_type, struct isis_circuit *circuit,
 			     circuit->rcv_stream, &tlvs, &error_log)) {
 		zlog_warn("Something went wrong unpacking the SNP: %s",
 			  error_log);
+		goto out;
+	}
+
+	if (!iid_tlv_matches_circuit(circuit, tlvs, ISIS_IID_PDU_SNP)) {
+		if (IS_DEBUG_SNP_PACKETS)
+			zlog_debug("ISIS-Snp (%s): IID/ITID mismatch in SNP on %s",
+				   circuit->area->area_tag, circuit->interface->name);
 		goto out;
 	}
 
@@ -2129,6 +2217,11 @@ int send_hello(struct isis_circuit *circuit, int level)
 
 	struct isis_tlvs *tlvs = isis_alloc_tlvs();
 
+	if (!add_iid_tlv(circuit, tlvs, true)) {
+		isis_free_tlvs(tlvs);
+		return ISIS_WARNING;
+	}
+
 	if (!isis_tlvs_add_auth(tlvs, &circuit->passwd)) {
 		if (IS_DEBUG_ADJ_PACKETS)
 			zlog_debug("ISIS-Adj (%s): Not sending IIH on %s: key chain %s has no key to sign it",
@@ -2148,8 +2241,8 @@ int send_hello(struct isis_circuit *circuit, int level)
 	if (circuit->circ_type == CIRCUIT_T_BROADCAST) {
 		isis_tlvs_add_lan_neighbors(
 			tlvs, circuit->u.bc.lan_neighs[level - 1]);
-	} else if (circuit->circ_type == CIRCUIT_T_P2P
-		   && !circuit->disable_threeway_adj) {
+	} else if (circuit->circ_type == CIRCUIT_T_P2P &&
+		   (circuit->area->iid || !circuit->disable_threeway_adj)) {
 		uint32_t ext_circuit_id = circuit->idx;
 		if (circuit->u.p2p.neighbor) {
 			uint8_t threeway_state;
@@ -2409,6 +2502,11 @@ int send_csnp(struct isis_circuit *circuit, int level)
 
 	struct isis_tlvs *tlvs = isis_alloc_tlvs();
 
+	if (!add_iid_tlv(circuit, tlvs, false)) {
+		isis_free_tlvs(tlvs);
+		return ISIS_WARNING;
+	}
+
 	if (!snp_add_auth(circuit, level, 'C', passwd, tlvs)) {
 		isis_free_tlvs(tlvs);
 		return ISIS_WARNING;
@@ -2434,6 +2532,10 @@ int send_csnp(struct isis_circuit *circuit, int level)
 	bool loop = true;
 	while (loop) {
 		tlvs = isis_alloc_tlvs();
+		if (!add_iid_tlv(circuit, tlvs, false)) {
+			isis_free_tlvs(tlvs);
+			return ISIS_WARNING;
+		}
 		if (!snp_add_auth(circuit, level, 'C', passwd, tlvs)) {
 			isis_free_tlvs(tlvs);
 			return ISIS_WARNING;
@@ -2588,6 +2690,11 @@ static int send_psnp(int level, struct isis_circuit *circuit)
 
 	struct isis_tlvs *tlvs = isis_alloc_tlvs();
 
+	if (!add_iid_tlv(circuit, tlvs, false)) {
+		isis_free_tlvs(tlvs);
+		return ISIS_WARNING;
+	}
+
 	if (!snp_add_auth(circuit, level, 'P', passwd, tlvs)) {
 		isis_free_tlvs(tlvs);
 		return ISIS_WARNING;
@@ -2609,6 +2716,10 @@ static int send_psnp(int level, struct isis_circuit *circuit)
 		struct isis_lsp *lsp;
 
 		tlvs = isis_alloc_tlvs();
+		if (!add_iid_tlv(circuit, tlvs, false)) {
+			isis_free_tlvs(tlvs);
+			return ISIS_WARNING;
+		}
 		if (!snp_add_auth(circuit, level, 'P', passwd, tlvs)) {
 			isis_free_tlvs(tlvs);
 			return ISIS_WARNING;

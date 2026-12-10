@@ -34,6 +34,8 @@ struct isis_lsp;
 
 struct isis_interface {
 	struct isis_interface_circuit_list_head circuits;
+	/* A P2P neighbor without IID-TLV cannot receive non-zero instances. */
+	bool legacy_p2p_peer;
 };
 
 struct password {
@@ -91,6 +93,9 @@ struct isis_circuit {
 	struct isis_area *area;	     /* back pointer to the area */
 	struct interface *interface; /* interface info from z */
 	int fd;			     /* IS-IS l1/2 socket */
+	int tx_fd;		     /* PF_PACKET transmit socket when RX needs L2 */
+	bool recv_dst_known;
+	bool recv_dst_is_mi;
 	int sap_length;		     /* SAP length for DLPI */
 	struct nlpids nlpids;
 	/*
@@ -222,6 +227,8 @@ void isis_circuit_del(struct isis_circuit *circuit);
 struct isis_circuit *circuit_scan_by_ifp(struct interface *ifp);
 struct isis_circuit *circuit_scan_by_ifp_tag(const struct interface *ifp, const char *tag);
 struct isis_interface *isis_interface_lookup(const struct interface *ifp);
+bool isis_interface_has_nonzero_iid(const struct interface *ifp);
+bool isis_circuit_suppressed_by_legacy_peer(const struct isis_circuit *circuit);
 void isis_circuit_configure(struct isis_circuit *circuit, struct isis_area *area);
 void isis_circuit_deconfigure(struct isis_circuit *circuit, struct isis_area *area);
 void isis_circuit_if_add(struct isis_circuit *circuit, struct interface *ifp);

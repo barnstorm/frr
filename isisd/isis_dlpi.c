@@ -44,6 +44,8 @@ static t_uscalar_t dlpi_ctl[1024]; /* DLPI control messages */
 static const uint8_t ALL_L1_ISS[6] = {0x01, 0x80, 0xC2, 0x00, 0x00, 0x14};
 static const uint8_t ALL_L2_ISS[6] = {0x01, 0x80, 0xC2, 0x00, 0x00, 0x15};
 static const uint8_t ALL_ISS[6] = {0x09, 0x00, 0x2B, 0x00, 0x00, 0x05};
+static const uint8_t ALL_L1_MI_ISS[6] = { 0x01, 0x00, 0x5E, 0x90, 0x00, 0x02 };
+static const uint8_t ALL_L2_MI_ISS[6] = { 0x01, 0x00, 0x5E, 0x90, 0x00, 0x03 };
 static uint8_t sock_buff[16384];
 
 static unsigned short pf_filter[] = {
@@ -408,9 +410,14 @@ static int open_dlpi_dev(struct isis_circuit *circuit)
 	 * 8.4.2 - Broadcast subnetwork IIH PDUs
 	 */
 	retval = 0;
-	retval |= dlpimcast(fd, ALL_L1_ISS);
-	retval |= dlpimcast(fd, ALL_ISS);
-	retval |= dlpimcast(fd, ALL_L2_ISS);
+	if (circuit->area->iid) {
+		retval |= dlpimcast(fd, ALL_L1_MI_ISS);
+		retval |= dlpimcast(fd, ALL_L2_MI_ISS);
+	} else {
+		retval |= dlpimcast(fd, ALL_L1_ISS);
+		retval |= dlpimcast(fd, ALL_ISS);
+		retval |= dlpimcast(fd, ALL_L2_ISS);
+	}
 
 	if (retval != 0) {
 		zlog_warn("%s: unable to join multicast on %s", __func__,
@@ -518,6 +525,17 @@ int isis_recv_pdu_bcast(struct isis_circuit *circuit, uint8_t *ssnpa)
 		       > (size_t)ctlbuf.len)
 		return ISIS_WARNING;
 
+	if (dui->dl_dest_addr_length != ETHERADDRL + 2 ||
+	    dui->dl_dest_addr_offset < DL_UNITDATA_IND_SIZE ||
+	    dui->dl_dest_addr_offset + dui->dl_dest_addr_length > (size_t)ctlbuf.len)
+		return ISIS_WARNING;
+
+	const uint8_t *destination = (const uint8_t *)dui + dui->dl_dest_addr_offset +
+				     (circuit->sap_length > 0 ? circuit->sap_length : 0);
+	circuit->recv_dst_known = true;
+	circuit->recv_dst_is_mi = !memcmp(destination, ALL_L1_MI_ISS, ETHERADDRL) ||
+				  !memcmp(destination, ALL_L2_MI_ISS, ETHERADDRL);
+
 	memcpy(ssnpa,
 	       (char *)dui + dui->dl_src_addr_offset
 		       + (circuit->sap_length > 0 ? circuit->sap_length : 0),
@@ -565,10 +583,10 @@ int isis_send_pdu_bcast(struct isis_circuit *circuit, int level)
 		dstsap = (unsigned short *)dstaddr;
 		dstaddr += circuit->sap_length;
 	}
-	if (level == 1)
-		memcpy(dstaddr, ALL_L1_ISS, ETHERADDRL);
+	if (circuit->area->iid)
+		memcpy(dstaddr, level == 1 ? ALL_L1_MI_ISS : ALL_L2_MI_ISS, ETHERADDRL);
 	else
-		memcpy(dstaddr, ALL_L2_ISS, ETHERADDRL);
+		memcpy(dstaddr, level == 1 ? ALL_L1_ISS : ALL_L2_ISS, ETHERADDRL);
 	/* Note: DLPI SAP values are in host byte order */
 	*dstsap = buflen;
 

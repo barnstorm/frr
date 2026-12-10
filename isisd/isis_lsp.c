@@ -314,9 +314,13 @@ static void lsp_add_auth(struct isis_lsp *lsp)
 
 static void lsp_pack_pdu(struct isis_lsp *lsp)
 {
+	static const uint16_t itid_zero[] = { 0 };
+
 	if (!lsp->tlvs)
 		lsp->tlvs = isis_alloc_tlvs();
 
+	if (lsp->area->iid && !isis_tlvs_add_iid(lsp->tlvs, lsp->area->iid, itid_zero, 1))
+		assert(!"Invalid internal RFC 8202 IID-TLV");
 	lsp_add_auth(lsp);
 
 	size_t len_pointer;

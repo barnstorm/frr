@@ -57,6 +57,8 @@ uint8_t *readbuff = NULL;
 
 static const uint8_t ALL_L1_ISS[6] = {0x01, 0x80, 0xC2, 0x00, 0x00, 0x14};
 static const uint8_t ALL_L2_ISS[6] = {0x01, 0x80, 0xC2, 0x00, 0x00, 0x15};
+static const uint8_t ALL_L1_MI_ISS[6] = { 0x01, 0x00, 0x5E, 0x90, 0x00, 0x02 };
+static const uint8_t ALL_L2_MI_ISS[6] = { 0x01, 0x00, 0x5E, 0x90, 0x00, 0x03 };
 static char sock_buff[16384];
 
 static int open_bpf_dev(struct isis_circuit *circuit)
@@ -227,6 +229,15 @@ int isis_recv_pdu_bcast(struct isis_circuit *circuit, uint8_t *ssnpa)
 		assert(bpf_hdr->bh_caplen == bpf_hdr->bh_datalen);
 		offset = bpf_hdr->bh_hdrlen + LLC_LEN + ETHER_HDR_LEN;
 
+		const uint8_t *destination = buff_ptr + bpf_hdr->bh_hdrlen;
+		bool mi_destination = !memcmp(destination, ALL_L1_MI_ISS, ETH_ALEN) ||
+				      !memcmp(destination, ALL_L2_MI_ISS, ETH_ALEN);
+		circuit->recv_dst_known = true;
+		circuit->recv_dst_is_mi = mi_destination;
+		if (circuit->area->iid ? (!mi_destination && circuit->circ_type != CIRCUIT_T_P2P)
+				       : mi_destination)
+			goto next;
+
 		/* then we lose the BPF, LLC and ethernet headers */
 		stream_write(circuit->rcv_stream, buff_ptr + offset,
 			     bpf_hdr->bh_caplen - LLC_LEN - ETHER_HDR_LEN);
@@ -237,6 +248,7 @@ int isis_recv_pdu_bcast(struct isis_circuit *circuit, uint8_t *ssnpa)
 
 		isis_handle_pdu(circuit, ssnpa);
 		stream_reset(circuit->rcv_stream);
+next:
 		buff_ptr += BPF_WORDALIGN(bpf_hdr->bh_hdrlen +
 						bpf_hdr->bh_datalen);
 	}
@@ -269,10 +281,12 @@ int isis_send_pdu_bcast(struct isis_circuit *circuit, int level)
 	 * First the eth header
 	 */
 	eth = (struct ether_header *)sock_buff;
-	if (level == 1)
-		memcpy(eth->ether_dhost, ALL_L1_ISS, ETH_ALEN);
-	else
-		memcpy(eth->ether_dhost, ALL_L2_ISS, ETH_ALEN);
+	if (circuit->area->iid) {
+		if (isis_circuit_suppressed_by_legacy_peer(circuit))
+			return ISIS_OK;
+		memcpy(eth->ether_dhost, level == 1 ? ALL_L1_MI_ISS : ALL_L2_MI_ISS, ETH_ALEN);
+	} else
+		memcpy(eth->ether_dhost, level == 1 ? ALL_L1_ISS : ALL_L2_ISS, ETH_ALEN);
 	memcpy(eth->ether_shost, circuit->u.bc.snpa, ETH_ALEN);
 	size_t frame_size = stream_get_endp(circuit->snd_stream) + LLC_LEN;
 	eth->ether_type = htons(isis_ethertype(frame_size));
